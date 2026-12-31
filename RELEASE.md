@@ -1,6 +1,6 @@
-# Release decision • Hold
+# Production installer release • HOLD
 
-This is a source preview. Do not present the script as a self-contained native installer or use it for sensitive work.
+The source preview and documentation are public. See PROJECT_STATUS.md for initial commits and maintainer evidence. Do not present the script as a self-contained native installer or use it for sensitive work.
 
 ## Local review
 
@@ -13,14 +13,15 @@ This is a source preview. Do not present the script as a self-contained native i
 ## Blocking evidence
 
 - [ ] Review every reachable Git object and author identity in a full clone. Run an independent secret scanner. Heuristics miss encoded secrets and arbitrary identifiers.
-- [ ] Resolve upstream references, licenses, version compatibility, hashes, advisories and action tags. Independently verify the retained checkout SHA and test CI. Deployment is disabled.
+- [ ] Resolve upstream references, licenses, version compatibility, hashes, advisories and action tags. Audit the checkout executable bundle and test CI. Automatic production installer publication remains disabled.
 - [ ] Produce signed native packages with runtime SBOMs for each supported architecture. Build inventory excludes full native runtime coverage. CI uploads are disabled.
 - [ ] Test fresh install, partial installation, isolated dependency bootstrap, agent installation, repair, update and removal on actual machines. No automatic vendor CLI downloads, OS account management or service restarts are provided.
 - [ ] Verify live sign-in, protected key storage, loopback listeners, authentication rejection, actual models, tool calls, streaming, token limits, context and outage behavior. Review cloud terms and costs. No paid inference tests by default.
 - [ ] Certify strict containment with real agents, network controls and privilege tests. Validate macOS Intel/ARM, Linux x64/ARM, Windows x64/ARM and WSL separately. Native Windows installation remains unsupported.
-- [ ] Test site navigation, search, mobile layout, external URLs and release links in a browser.
+- [x] Maintainer reported six passing browser checks on the live site.
+- [ ] Verify external URLs and release links separately.
 
-## Manual publication procedure
+## Initial publication procedure (historical)
 
 1. Copy only the distribution source tree to a clean location. Exclude site/, dist/ and all ignored files. Initialize a fresh repository there. Check author metadata and every staged file.
 2. Run the README checks. Generate the unpacked preview once with ruby scripts/package.rb and rerun ruby scripts/scan.rb. Verify SHA256SUMS from inside dist with a trusted checksum utility. Do not reuse a preexisting dist directory.
@@ -33,7 +34,7 @@ This is a source preview. Do not present the script as a self-contained native i
 - [x] Local Python source regression suite and generated documentation checks.
 - [ ] Complete Ruby parity review and real platform security adapters. Native Windows installation remains blocked.
 - [ ] Review the PyInstaller pin, transitive locks, licenses, hashes and advisories. Build and test each native executable without system Python, including Linux artifacts inside WSL2.
-- [ ] Apply every existing release gate to the Python sources, runtime, templates and outputs. No release or deployment approved.
+- [ ] Apply every existing release gate to the Python sources, runtime, templates and outputs. No production installer release approved.
 
 ## macOS ARM64 build attempt • HOLD
 
@@ -85,16 +86,20 @@ This is a source preview. Do not present the script as a self-contained native i
 
 - [x] Updated all four checkout references and both SHA gates to the operator-verified v7.0.1 commit. Checked manifest inputs, package metadata and README offline. Each job requires the independent hosted execution switch.
 - [x] All three cached SHA-256 digests match the independent Step 37F records. Both manual workflows require privacy confirmation and share cancellation controls. Native matrix parallelism is one.
-- [ ] Review the executable action bundle. Confirm runner versions, Git history support, zero-cost eligibility and separate hosting authorization before enabling any jobs. Leave HOSTED_EXECUTION_APPROVED unset. No deployment or hosted execution approved.
+- [ ] Review the executable action bundle. Confirm runner versions, Git history support, zero-cost eligibility and separate hosting authorization before enabling any jobs. Leave HOSTED_EXECUTION_APPROVED unset. No hosted qualification approved.
 
 ## Step 37G • Native build and audit gates • HOLD
 
 - [x] Removed unpinned dependency installation paths. All six native targets remain blocked until each has a verified build and audit lock pair. Only the macOS ARM64 build lock is currently approved.
-- [ ] Keep hosted execution disabled pending explicit user approval, runner compatibility validation, action security review and independent account-level zero-spending verification. Public standard runner eligibility alone is insufficient. The checkout dist/index.js main and post-job bundle remains unreviewed.
+- [ ] Keep hosted execution disabled pending explicit user approval, runner compatibility validation, action security review and target-specific zero-cost eligibility. Public standard runner eligibility alone is insufficient. The checkout dist/index.js main and post-job bundle remains unreviewed.
 
 ## Step 37G final validation • HOLD
 
 - [x] Both workflow policies parsed locally. Approval, branch, concurrency, immutable pin, missing lock and publication controls passed offline regression checks.
 - [x] Verified upstream checkout commit identity and matched all three static evidence digests. The executable JavaScript was outside that verification.
-- [ ] Audit checkout dist/index.js and bundled dependencies. Validate runner compatibility including Node.js 24, verify account-level zero-spending controls and obtain explicit approval before hosted execution. All six native targets still lack an approved lock pair. History and identity checks remain separate.
+- [ ] Audit checkout dist/index.js and bundled dependencies. Validate runner compatibility including Node.js 24, confirm runner eligibility and obtain explicit approval before hosted execution. All six native targets still lack an approved lock pair. History and identity checks remain separate.
 - [x] Source allowlist matched 85 Git candidates. Gitleaks reported zero findings on those files. Privacy checks passed on 97 files including the documentation preview. This excludes history, native binaries and release packages.
+
+## Next milestone • Controlled macOS ARM64 hosted qualification preparation
+
+Account-level blocking budgets and Actions restrictions are recorded in decision 016. Prepare the missing verified hosted audit lock, review checkout JavaScript and confirm runner compatibility and zero-cost eligibility. Keep manual execution on HOLD until explicitly approved. All outstanding installer gates remain open.

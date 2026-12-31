@@ -61,3 +61,7 @@ Require independently reviewed build and audit lock digests for the same target 
 ## 015 • Scope of local workflow validation
 
 Use parsed YAML checks, synthetic pre-checkout guard cases and lock admission tests as offline regression evidence. Keep commit identity, matching static file digests, executable JavaScript review and hosted compatibility as separate gates. Limit documentation-only validation to the allowlisted source and rebuilt site, leaving executable and package outputs untouched.
+
+## 016 • Publication and installer qualification
+
+Track source and documentation publication separately from production installer approval. The maintainer confirmed account-level $0 budgets with usage blocking for Actions, Codespaces, Packages, AI Credit SKUs and Git LFS. Actions are restricted, external contributors require approval and default workflow token permissions are read-only. Keep manual qualification on HOLD pending target-specific checks and explicit approval.

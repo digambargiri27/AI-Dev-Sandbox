@@ -106,3 +106,9 @@ Ran the full Python and Ruby suites once. All 42 Python tests and 104 Ruby asser
 The documentation-only validation scope is the 85-file allowlist, Gitleaks on that source candidate and the generated manual. No package, native build, hosted run or deployment. Keep HOLD pending approval, checkout bundle review, runner and billing verification, lock pairs and the outstanding release gates.
 
 The 85 Git candidates matched the allowlist. All staged copies matched by SHA-256. Gitleaks returned 0 with zero findings on the source set. The privacy scanner passed 85 source files and 97 including the 11 regenerated pages and search index. Internal links passed. Audit caches, environments, private settings and downloaded wheels remained outside the candidate. History was excluded. Next await approval.
+
+## Publication complete • Production installer HOLD
+
+The maintainer confirmed publication of the [source preview](https://github.com/digambargiri27/AI-Dev-Sandbox) at initial commit `4529f5f31cd1da54a4aa5ee6d61fe55ed7345f60` and [live documentation](https://digambargiri27.github.io/AI-Dev-Sandbox/) at initial gh-pages commit `3aee9efb2345502a1c77695d62b0a9da9940d558`. Pages deployment succeeded, HTTPS returned HTTP 200 and all 12 published files matched local SHA-256 checksums. The maintainer reported six passing browser checks and configured the repository About website link.
+
+Prior regression evidence remains 42 Python tests and 104 Ruby assertions passed. The macOS ARM64 executable was built but runtime qualification remains incomplete. Next prepare controlled macOS ARM64 hosted qualification. Manual workflows remain on HOLD.
