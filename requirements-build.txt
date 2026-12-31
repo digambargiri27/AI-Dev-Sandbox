@@ -1,0 +1,2 @@
+# Build only. Python 3.14 support added in PyInstaller 6.16.
+PyInstaller==6.17.0

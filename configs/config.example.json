@@ -1,0 +1,17 @@
+{
+  "name": "Demo",
+  "root": "/example/private/state",
+  "workspace": "/example/projects/demo",
+  "reuse": false,
+  "agent": "gateway",
+  "security": "strict",
+  "provider": "local",
+  "budget": "zero",
+  "local": "example:tag",
+  "context": 4096,
+  "output": 512,
+  "download": false,
+  "gateway": 4100,
+  "ollama": 11434,
+  "paths": {}
+}

@@ -1,0 +1,30 @@
+# Python migration
+
+ID | Reference and acceptance | Python target | Evidence
+---|---|---|---
+01 | cli.rb commands and exit codes | cli | Source CLI smoke, duplicate-option rejection and seven diagnostic fields passed. Full parity open
+02 | core.rb prompts and typed input | config | test_wizard, test_invalid, test_duplicate passed. test_cloud_wizard passed with synthetic paid fallback inputs
+03 | setup.rb hardware and core.rb discovery | host | test_path passed. test_discovery and test_platforms mocked
+04 | state.rb generations, context, rollback, archive | state | test_lifecycle, test_reuse, test_conflict, test_private and test_symlink_workspace passed on temporary Unix directories
+05 | core.rb preflight and cli.rb doctor | host | test_missing_tool and test_gateway_repair passed with mocked tools and port. Live diagnostics open
+06 | routes.rb provider settings and authentication | gateway | test_cloud and test_gateway passed with synthetic responses. Live providers untested
+07 | validation.rb and tests/models.rb streaming, tools, limits | gateway | test_gateway mocked success and authentication rejection. Context boundary and outage unsupported
+08 | routes.rb launch, login and pull | launch | test_launch and test_environment mocked. Live agent sessions and downloads untested
+09 | probe.rb and tests/linux.rb isolation | security | test_security and test_platforms mocked. Linux shell fixture untested. Windows installs and strict enforcement unsupported
+10 | setup.rb bootstrap and vendor.rb | offline | test_bootstrap mocked. test_vendor passed with synthetic native headers only
+11 | tests/run.rb lifecycle and rejection cases | unittest | 27 tests and scripts/smoke.py source lifecycle passed locally. Native CI and full prototype equivalence open
+12 | native single-file builds and CI | PyInstaller | Build script compiled and workflow YAML parsed. 6.17.0 available, pip check passed, macOS ARM64 versions recorded. Local cache worked. Four cache tests passed. Command Line Tools PATH resolved lipo discovery. Mach-O arm64 and digest recorded in RELEASE.md. Standalone smoke blocked at semctl EPERM on --help. WSL2 untested
+13 | manual and Pages | docs | 11 pages built and internal links checked. Browser and deployment untested
+14 | hosted native qualification | scripts/plan_ci.py, interpreter.ps1, evidence.py, smoke.py | Six candidate targets. Synthetic Mach-O, PE and ELF headers, manifest tampering and environment filtering tested locally. Hosted jobs, PowerShell, runner availability and checkout provenance unverified
+15 | enforcement evidence | scripts/contain.py, namespace_check.py and tests/linux.rb | Wrapper construction tested. Unix enforcement unverified. Windows confinement unsupported. Agent and external network controls open
+16 | pre-publication privacy | publication-files.txt, scripts/privacy.py, scan.rb | 83 source files and 119 including generated previews scanned, preview hashes matched. History, identities, independent scanner and native review pending
+17 | Ruby command and model diagnostics | cli.py, gateway.py and tests/test_python.py | Help warnings restored. Separate stream, tool round trip and output limit events plus interrupted stream rejection tested with synthetic responses. Context and outage checks remain open
+18 | PYSEC-2026-3721 remediation | requirements-pip.lock, requirements-macos-arm64.lock, scripts/check_build.py | Independent audits of project and security audit environments reported no known vulnerabilities following pip 26.1.2 to 26.3.1 remediation. Verified wheel pin copied exactly, seven installed versions matched, pip check passed. Hosted bootstrap pending
+19 | macOS ARM64 build integrity | requirements-macos-arm64.lock, scripts/check_build.py, check.yml | Seven cached wheel hashes matched the independently PyPI-checked record. Standalone pip pin identical. Seven installed versions matched. Offline pip dry runs accepted the complete lock and rejected missing and incorrect hashes. Publisher provenance, installed file comparison and clean build unverified
+20 | publication secret detection | publication-files.txt, scripts/privacy.py | Previous independent Gitleaks scan reported zero findings in 85 candidates. Recheck changed candidates before publication. History and identity review separate
+21 | Step 36 dependency evidence | docs/references.md | Local SHA-256 matches for build 7/7, audit 28/28 and verifier 30/30. Three manual vulnerability audits reported no known vulnerabilities. Two manually verified PEP 740 publishers and five upstream references only
+22 | Step 36 license scope | NOTICE.md and RELEASE.md | Seven wheel license sets reviewed statically. Community standard files GPL-2.0-or-later and runtime hooks Apache-2.0. Standalone component inventory, notices and applicable source obligations open
+23 | Step 37G checkout and hosted gating | check.yml, pages.yml, tests/test_qualification.py | Four immutable v7.0.1 pins, two SHA comparisons, credentials disabled, independent job gates and default branch checks. Three SHA-256 matches against Step 37F. Manual privacy confirmation, shared cancellation and serialized native matrix. Bundle review and hosted validation pending
+24 | Step 37G requirements 12–15 | scripts/plan_ci.py, check.yml, docs/hosted-qualification.md | Six targets retained, zero admitted. One verified build lock and no hosted audit locks. Five focused tests passed. Checkout executable bundle, billing protection and runner compatibility pending
+25 | Step 37G final validation | tests/run.rb and tests/test_qualification.py | Both workflow policies parsed. Local guard accepted the valid control and rejected 11 approval and five branch cases. Missing lock files blocked admission. 42 Python tests and 104 Ruby assertions passed. GitHub execution, checkout JavaScript and hosted Node.js 24 compatibility remain unverified
+26 | Step 37G.3 publication candidate | publication-files.txt, scripts/scan.rb and Gitleaks | 85 Git candidates matched, 85 staged digests matched, zero Gitleaks findings. 11 pages with internal links checked. 97 files passed privacy checks including the search index. History excluded

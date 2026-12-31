@@ -1,0 +1,42 @@
+name: Documentation preview only (HOLD)
+on:
+  workflow_dispatch:
+    inputs:
+      privacy_reviewed:
+        type: boolean
+        description: Source and history privacy audit approved for this revision
+        default: false
+permissions: {}
+concurrency:
+  group: ai-dev-sandbox-hosted
+  cancel-in-progress: true
+jobs:
+  preview:
+    if: >-
+      vars.HOSTED_EXECUTION_APPROVED == 'true' && fromJSON(vars.HOSTED_EXECUTION_APPROVED || 'false') &&
+      inputs.privacy_reviewed && github.ref_type == 'branch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.PRIVACY_REVIEWED_SHA == github.sha &&
+      vars.VERIFIED_CHECKOUT_SHA == '3d3c42e5aac5ba805825da76410c181273ba90b1' &&
+      contains(fromJSON(vars.VERIFIED_RUNNERS || '[]'), 'ubuntu-24.04')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check case-sensitive approval and default branch before checkout
+        shell: bash
+        env:
+          APPROVAL: ${{ vars.HOSTED_EXECUTION_APPROVED }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          test "$APPROVAL" = true
+          test "$GITHUB_REF_TYPE" = branch
+          test -n "$DEFAULT_BRANCH"
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: ruby scripts/site.rb
+      - run: ruby scripts/scan.rb

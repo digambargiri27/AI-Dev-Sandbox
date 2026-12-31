@@ -1,0 +1,12 @@
+[project]
+name = "ai-dev-sandbox"
+version = "0.2.0.dev0"
+requires-python = ">=3.14"
+dependencies = []
+description = "Local-first sandbox configuration installer"
+
+[project.scripts]
+ai-dev-sandbox = "ai_dev_sandbox.cli:main"
+
+[tool.setuptools]
+packages = ["ai_dev_sandbox"]

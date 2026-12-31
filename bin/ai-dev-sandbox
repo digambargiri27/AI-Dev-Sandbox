@@ -1,0 +1,711 @@
+#!/usr/bin/env ruby
+module Sandbox
+  TEMPLATES = {"AGENTS.md"=>"# {{project}} contributor instructions\n\nRead PROJECT_STATUS.md, TASKS.md, ARCHITECTURE.md and DECISIONS.md before editing. Preserve working behavior and user edits. Check recorded evidence before repeating investigations. Recheck after relevant changes. Record decisions and explain configuration changes. Never expose credentials. Request approval before destructive operations. Update completed and open tasks, test evidence and the next action when finishing.\n", "ARCHITECTURE.md"=>"# {{project}} ARCHITECTURE\n\n## Components\n\n## Boundaries\n\n## Interfaces\n", "CLAUDE.md"=>"# {{project}} contributor instructions\n\nRead PROJECT_STATUS.md, TASKS.md, ARCHITECTURE.md and DECISIONS.md before editing. Preserve working behavior and user edits. Check recorded evidence before repeating investigations. Recheck after relevant changes. Record decisions and explain configuration changes. Never expose credentials. Request approval before destructive operations. Update completed and open tasks, test evidence and the next action when finishing.\n", "DECISIONS.md"=>"# {{project}} DECISIONS\n\n## Date\n\n## Alternatives\n\n## Rationale\n\n## Consequences\n", "PROJECT_STATUS.md"=>"# {{project}} PROJECT_STATUS\n\n## State\n\n## Evidence\n\n## Blockers\n\n## Next\n", "TASKS.md"=>"# {{project}} TASKS\n\n## Completed\n\n## Outstanding\n\n## Next\n"}.freeze
+end
+require 'json'
+require 'fileutils'
+require 'tmpdir'
+require 'net/http'
+require 'openssl'
+require 'open3'
+require 'digest'
+require 'securerandom'
+require 'io/console'
+
+module Sandbox
+  extend self
+  VERSION = '0.1.0'
+  class Blocked < StandardError; end
+
+  def require_ok(condition, message)
+    raise Blocked, message unless condition
+  end
+
+  def event(check, result, actual, expected = 'available', fix = 'none')
+    puts JSON.generate(check: check, result: result, actual: actual, expected: expected,
+                       platform: platform, version: VERSION, remediation: fix)
+  end
+
+  def platform
+    case RUBY_PLATFORM
+    when /darwin/ then 'macOS'
+    when /linux/ then ENV.key?('WSL_INTEROP') || ENV.key?('WSL_DISTRO_NAME') ? 'WSL2 candidate' : 'Linux'
+    when /mingw|mswin/ then 'Windows'
+    else 'unknown'
+    end
+  end
+
+  def defaults
+    {'name'=>'AI-Dev-Sandbox', 'root'=>File.expand_path('~/.ai-dev-sandbox'),
+     'workspace'=>File.expand_path('~/projects/demo'), 'reuse'=>false,
+     'security'=>'strict', 'agent'=>'gateway', 'provider'=>'local',
+     'model'=>'', 'local'=>'', 'fallback'=>false, 'budget'=>'zero',
+     'gateway'=>4100, 'ollama'=>11434, 'context'=>4096, 'output'=>512,
+     'paths'=>{}, 'account'=>false, 'download'=>false}
+  end
+
+  def tools
+    %w[codex claude litellm ollama python3 node npm]
+  end
+
+  def validate(raw)
+    base = defaults
+    require_ok(raw.is_a?(Hash) && (raw.keys - base.keys).empty?, 'Unknown configuration fields')
+    c = base.merge(raw)
+    base.each do |k,v|
+      require_ok(v == false ? [true,false].include?(c[k]) : c[k].is_a?(v.class), "Invalid type for #{k}")
+    end
+    %w[root workspace].each do |key|
+      p = c[key]
+      require_ok(!p.match?(/[[:cntrl:]]/) && File.expand_path(p) == p && File.dirname(p) != p, "Use a normalized absolute #{key} path")
+    end
+    a,b = c.values_at('root','workspace').map { |p| p.downcase + '/' }
+    require_ok(!a.start_with?(b) && !b.start_with?(a), 'Choose separate state and workspace directories')
+    require_ok(c['name'].match?(/\A[\w .-]{1,50}\z/), 'Invalid project name')
+    require_ok(%w[strict standard].include?(c['security']), 'Invalid security profile')
+    require_ok(%w[codex claude both gateway].include?(c['agent']), 'Invalid agent')
+    require_ok(%w[zero free paid].include?(c['budget']), 'Invalid budget')
+    require_ok(PROVIDERS.key?(c['provider']), 'Unknown provider')
+    require_ok(c['gateway'] != c['ollama'] && %w[gateway ollama].all? { |k| (1024..65535).cover?(c[k]) }, 'Choose distinct unprivileged ports')
+    require_ok(c['output'].between?(1, c['context']-1) && c['context'] <= 1048576, 'Check token limits')
+    require_ok((c['paths'].keys - tools).empty? && c['paths'].values.all? { |p| p.is_a?(String) && File.expand_path(p) == p }, 'Use absolute executable paths')
+    if c['agent'] != 'codex'
+      cloud = c['provider'] != 'local'
+      require_ok(!c['download'] || !cloud || c['fallback'],'Download requires a local route')
+      require_ok(!cloud || c['budget'] == 'paid', 'Cloud price cannot be guaranteed. Choose local or explicitly approve paid usage')
+      require_ok(cloud || !c['fallback'], 'Fallback requires a cloud primary')
+      keys = cloud ? ['model'] : ['local']
+      keys << 'local' if c['fallback']
+      keys.each do |k|
+        require_ok(c[k].match?(/\A[a-zA-Z0-9][\w.:\/-]{0,149}\z/) && !c[k].include?('..'), "Specify a valid #{k} model identifier")
+      end
+    else
+      require_ok(c['provider']=='local' && !c['fallback'] && !c['download'], 'Codex uses official login only')
+    end
+    c
+  end
+
+  def ask(label, default = '')
+    print "#{label} [#{default}] "
+    line = STDIN.gets
+    require_ok(line, 'Setup cancelled')
+    line.strip.empty? ? default : line.strip
+  end
+
+  def wizard
+    c = defaults
+    c['root'] = File.expand_path(ask('Private installation directory', c['root']))
+    c['reuse'] = ask('Reuse existing project? yes/no','no') == 'yes'
+    c['workspace'] = File.expand_path(ask('Project path including folder name',c['workspace']))
+    c['account'] = ask('Require dedicated account creation? (manual only)','no') == 'yes'
+    c['security'] = ask('strict blocks unsupported isolation. standard provides NO containment','strict')
+    c['agent'] = ask('codex (subscription), claude, both or gateway','gateway')
+    puts 'Reuse trusted installations via PATH or enter absolute paths including isolated environment binaries.'
+    tools.each do |t|
+      path = ask("#{t} executable", 'PATH')
+      c['paths'][t] = path unless path == 'PATH'
+    end
+    unless c['agent'] == 'codex'
+      c['gateway'] = Integer(ask('Loopback gateway port','4100'))
+      c['provider'] = ask('Primary local, openrouter or nvidia','local')
+      if c['provider'] != 'local'
+        c['budget'] = ask('Cloud may expose content. zero/free block unverifiable prices. paid approves charges','zero')
+        c['model'] = ask('Provider model ID')
+        c['fallback'] = ask('Experimental local fallback?','no') == 'yes'
+      end
+      if c['provider']=='local' || c['fallback']
+        c['ollama'] = Integer(ask('Existing or planned local Ollama port','11434'))
+        puts 'Start with a small quantized tool-capable model. Verify RAM and disk before download.'
+        puts inventory(c).join(', ') if ask('Discover existing local models?','no') == 'yes'
+        c['local'] = ask('Local model ID with tag')
+        c['download'] = ask('Allow separate pull command for this model?','no') == 'yes'
+      end
+      c['context'] = Integer(ask('Requested context','4096'))
+      c['output'] = Integer(ask('Output limit','512'))
+    end
+    validate(c)
+  end
+
+  def binary(c,t)
+    return c['paths'][t] if c['paths'].key?(t)
+    ENV.fetch('PATH','').split(File::PATH_SEPARATOR).each do |dir|
+      next unless dir.start_with?('/')
+      path = File.join(dir,t)
+      return path if File.file?(path) && File.executable?(path)
+    end
+    nil
+  end
+
+  def needed(c)
+    list = []
+    list << 'codex' if %w[both codex].include?(c['agent'])
+    list << 'claude' if %w[both claude].include?(c['agent'])
+    list << 'litellm' unless c['agent']=='codex'
+    list
+  end
+
+  def secure_path(p)
+    loop do
+      require_ok(!File.symlink?(p), 'Remove symlink from managed path')
+      break if File.dirname(p)==p
+      p = File.dirname(p)
+    end
+  end
+
+  def preflight(c, installed=false)
+    hardware(c)
+    errors = []
+    check = lambda do |name, ok, fix|
+      event(name,ok ? 'PASS' : 'FAIL',ok ? 'ready' : 'blocked','ready',fix)
+      errors << name unless ok
+    end
+    event('runtime','PASS',"#{RUBY_VERSION} #{RUBY_PLATFORM.split('-').first}")
+    check.call('unix ownership',%w[macOS Linux].include?(platform) || platform.start_with?('WSL'), 'Use a tested Unix environment')
+    check.call('privileges',Process.uid != 0,'Run as ordinary user') unless platform=='Windows'
+    check.call('profile',c['security']=='standard','Strict unavailable. Use an independently isolated instance for standard mode')
+    check.call('account',!c['account'],'Provision an account separately')
+    %w[root workspace].each do |k|
+      path = c[k]
+      secure_path(path)
+      existing = File.exist?(path)
+      target = existing ? path : File.dirname(path)
+      good = File.directory?(target) && File.owned?(target) && File.writable?(target) && (File.stat(target).mode & 0o022).zero?
+      good &&= existing == (installed || (k=='workspace' && c['reuse']))
+      check.call(k,good,'Check ownership, parent directory, write permissions and reuse choice')
+    end
+    tools.each do |tool|
+      p = binary(c,tool)
+      good = p && File.file?(p) && File.executable?(p)
+      if needed(c).include?(tool)
+        check.call(tool,good,'Install official CLI or set paths')
+      else
+        event(tool,good ? 'PASS' : 'SKIPPED',good ? 'detected' : 'optional')
+      end
+    end
+    %w[AGENTS.md CLAUDE.md .env .venv .claude .codex].each do |entry|
+      present = File.exist?(File.join(c['workspace'],entry))
+      event(entry,present ? 'WARNING' : 'SKIPPED',present ? 'existing workspace entry' : 'absent','presence only','review before launching agents')
+    end
+    %w[HTTPS_PROXY HTTP_PROXY ALL_PROXY VIRTUAL_ENV OPENROUTER_API_KEY NVIDIA_API_KEY].each do |k|
+      event(k,ENV.key?(k) ? 'WARNING' : 'SKIPPED',ENV.key?(k) ? 'present' : 'absent','presence only')
+    end
+    unless c['agent']=='codex' || installed
+      begin
+        TCPServer.open('127.0.0.1',c['gateway']) { |s| s.close }
+        check.call('loopback',true,'none')
+      rescue SystemCallError
+        check.call('loopback',false,'Choose a free gateway port or review network policy')
+      end
+    end
+    event('provider TLS and pricing','SKIPPED','no external preflight requests')
+    event('GPU and dependency compatibility','SKIPPED','manual review required')
+    require_ok(errors.empty?, 'Preflight failed')
+  end
+end
+module Sandbox
+  # Accept only already extracted, standalone native executables.
+  def vendor(argv)
+    require_ok(argv.length==5 && argv.last=='--confirm','vendor TOOL ABS_SOURCE SHA256 ABS_BIN_DIR --confirm')
+    tool,source,digest,dir = argv.first(4)
+    require_ok(%w[codex claude ollama].include?(tool),'Select codex, claude or ollama')
+    require_ok(%w[macOS Linux].include?(platform) && Process.uid!=0,'Requires an ordinary native Unix user')
+    require_ok([source,dir].all? { |p| File.expand_path(p)==p },'Specify absolute paths')
+    private_dir(dir)
+    secure_path(source)
+    require_ok(File.file?(source) && digest.match?(/\A[a-f0-9]{64}\z/),'Require a regular file and independently verified SHA-256')
+    target = File.join(dir,tool)
+    tmp = File.join(dir,".vendor-#{SecureRandom.hex(12)}")
+    created = false
+    begin
+      File.open(tmp,File::EXCL|File::WRONLY|File::CREAT,0600) do |out|
+        created = true
+        File.open(source,'rb') { |input| IO.copy_stream(input,out) }
+        out.fsync
+      end
+      require_ok(Digest::SHA256.file(tmp).hexdigest==digest,'Checksum mismatch')
+      magic = File.binread(tmp,4).unpack1('H*')
+      expected = platform=='macOS' ? %w[cffaedfe feedfacf cafebabe cafebabf] : ['7f454c46']
+      require_ok(expected.include?(magic),'Expected a native executable for this operating system')
+      File.chmod(0700,tmp)
+      File.link(tmp,target)
+      event('vendor installation','PASS','pinned file installed without executing')
+      0
+    ensure
+      File.unlink(tmp) if created
+    end
+  end
+end
+module Sandbox
+  def bounded(args,seconds=8)
+    reader,writer = IO.pipe
+    pid = Process.spawn({'PATH'=>ENV.fetch('PATH','')},[args.first,args.first],*args.drop(1),
+                        unsetenv_others:true,in:File::NULL,out:writer,err:File::NULL,pgroup:true)
+    writer.close
+    limit = Process.clock_gettime(Process::CLOCK_MONOTONIC)+seconds
+    output = +''
+    loop do
+      part = reader.read_nonblock(4096,exception:false)
+      output << part if part.is_a?(String) && output.bytesize < 8192
+      if Process.waitpid(pid,Process::WNOHANG)
+        pid = nil
+        tail = reader.read_nonblock(4096,exception:false)
+        output << tail if tail.is_a?(String)
+        return $?.success? ? output : nil
+      end
+      require_ok(Process.clock_gettime(Process::CLOCK_MONOTONIC)<limit,'Subprocess timeout')
+      sleep 0.02 if part==:wait_readable
+    end
+  ensure
+    if pid
+      begin
+        Process.kill('KILL',-pid)
+      rescue Errno::ESRCH
+        # Child exited between poll and timeout.
+      end
+      Process.waitpid(pid)
+    end
+    writer.close if writer && !writer.closed?
+    reader.close if reader
+  end
+
+  def hardware(c)
+    return if platform=='Windows' || platform=='unknown'
+    os = bounded(['/usr/bin/uname','-r']) if File.executable?('/usr/bin/uname')
+    event('kernel',os ? 'PASS' : 'SKIPPED',os.to_s[/\A[0-9.]+/] || 'unknown')
+    path = File.dirname(c['root'])
+    if File.directory?(path) && File.executable?('/bin/df')
+      free = bounded(['/bin/df','-Pk',path]).to_s.lines.last.to_s.split[3].to_i / 1048576
+      event('disk GiB',free>=10 ? 'PASS' : 'WARNING',free,'10 GiB suggested','compare with model size')
+    end
+    if platform=='macOS'
+      ram = bounded(['/usr/sbin/sysctl','-n','hw.memsize']).to_s.to_i / 1073741824
+    elsif File.readable?('/proc/meminfo')
+      ram = File.read('/proc/meminfo')[/MemAvailable:\s+(\d+)/,1].to_i / 1048576
+    end
+    if ram && ram>0
+      event('RAM GiB (macOS total, Linux available)','PASS',ram,'estimate',ram>=16 ? 'try a quantized 7B tool model' : 'start with a quantized 1-3B model')
+    else
+      event('RAM','SKIPPED','unknown')
+    end
+  rescue SystemCallError
+    event('hardware','WARNING','restricted','readable metrics','check capacity manually')
+  end
+
+  def bootstrap(argv)
+    require_ok(argv.length==4 && argv.last=='--confirm','bootstrap ABS_PYTHON ABS_NEW_VENV ABS_WHEELHOUSE --confirm')
+    python,dest,wheels = argv.first(3)
+    require_ok([python,dest,wheels].all? { |p| File.expand_path(p)==p },'Use absolute paths')
+    require_ok(platform!='Windows' && Process.uid!=0,'Use unprivileged Unix')
+    secure_path(dest)
+    private_dir(File.dirname(dest))
+    private_dir(wheels)
+    lock = File.join(wheels,'requirements.lock')
+    lines = read(lock).lines.map(&:strip).reject(&:empty?)
+    require_ok(lines.any? { |l| l.start_with?('litellm==') } && lines.all? { |l| l.match?(/\A[\w.-]+==[\w.+-]+( --hash=sha256:[a-f0-9]{64})+\z/) },'Supply reviewed pinned wheel hashes')
+    Dir.mkdir(dest,0700)
+    require_ok(bounded([python,'-I','-m','venv',dest],120),'venv setup failed. Inspect partial destination')
+    pip = [File.join(dest,'bin','python'),'-I','-m','pip','--isolated','--disable-pip-version-check']
+    require_ok(bounded(pip+['install','--no-index','--no-deps','--only-binary=:all:','--require-hashes','--find-links',wheels,'-r',lock],600),'Offline install failed')
+    require_ok(bounded(pip+['check'],60) && File.executable?(File.join(dest,'bin','litellm')),'Incomplete gateway dependencies')
+    event('virtual environment','PASS','installed from reviewed wheelhouse')
+    0
+  end
+end
+module Sandbox
+  PROVIDERS = {'local'=>['ollama_chat',nil], 'openrouter'=>['openrouter','OPENROUTER_API_KEY'],
+               'nvidia'=>['nvidia_nim','NVIDIA_API_KEY']}.freeze
+
+  def routes(c)
+    entries = []
+    add = lambda do |provider,name|
+      prefix,key = PROVIDERS.fetch(provider)
+      params = {'model'=>"#{prefix}/#{name}", 'max_tokens'=>c['output']}
+      if key
+        params['api_key'] = "os.environ/#{key}"
+      else
+        params['api_base'] = "http://127.0.0.1:#{c['ollama']}"
+        params['num_ctx'] = c['context']
+      end
+      entries << {'model_name'=>entries.empty? ? 'primary' : 'reserve', 'litellm_params'=>params}
+    end
+    add.call(c['provider'], c['provider']=='local' ? c['local'] : c['model'])
+    add.call('local',c['local']) if c['fallback']
+    config = {'model_list'=>entries,'general_settings'=>{'master_key'=>'os.environ/LITELLM_MASTER_KEY'}}
+    config['litellm_settings'] = {'fallbacks'=>[{'primary'=>['reserve']}]} if c['fallback']
+    config
+  end
+
+  def http(port,path,key=nil,payload=nil)
+    client = Net::HTTP.new('127.0.0.1',port,nil)
+    client.open_timeout = 2
+    client.read_timeout = payload ? 45 : 4
+    client.max_retries = 0
+    req = payload ? Net::HTTP::Post.new(path) : Net::HTTP::Get.new(path)
+    req['Authorization'] = "Bearer #{key}" if key
+    if payload
+      req['Content-Type'] = 'application/json'
+      req.body = JSON.generate(payload)
+    end
+    body = +''
+    code = client.start do |conn|
+      conn.request(req) do |r|
+        r.read_body do |chunk|
+          require_ok(body.bytesize + chunk.bytesize <= 1048576,'Response oversized')
+          body << chunk
+        end
+      end.code.to_i
+    end
+    [code,body]
+  end
+
+  def inventory(c)
+    code,body = http(c['ollama'],'/api/tags')
+    require_ok(code==200,'Check local Ollama endpoint')
+    JSON.parse(body).fetch('models').map { |m| m.fetch('name') }.grep(/\A[\w.:\/-]{1,150}\z/)
+  end
+
+  def verify(c,key,infer=false)
+    return event('Codex login','SKIPPED','verify in official CLI') if c['agent']=='codex'
+    if c['provider']=='local' || c['fallback']
+      require_ok(inventory(c).include?(c['local']),'Start Ollama and install the exact model tag')
+      event('local inventory','PASS','selected tag present')
+    end
+    port = c['gateway']
+    [nil,SecureRandom.hex(16)].each do |bad|
+      status,_ = http(port,'/v1/models',bad)
+      require_ok([401,403].include?(status),'Gateway failed negative authentication control')
+    end
+    code,body = http(port,'/v1/models',key)
+    require_ok(code==200 && JSON.parse(body).fetch('data').any? { |m| m['id']=='primary' },'Gateway authentication or model discovery failed')
+    event('gateway authentication','PASS','missing and invalid denied, primary visible')
+    return unless infer
+    require_ok(c['provider']=='local','External inference validation disabled')
+    code,body = http(port,'/v1/chat/completions',key,{'model'=>'primary','messages'=>[{'role'=>'user','content'=>'Reply OK'}],'max_tokens'=>[8,c['output']].min})
+    require_ok(code==200 && !JSON.parse(body).dig('choices',0,'message','content').to_s.empty?,'No local completion')
+    event('local completion','PASS','nonempty response')
+  end
+
+  def secret(label)
+    require_ok(STDIN.tty?, 'Use a trusted terminal')
+    print "Enter #{label} (hidden) "
+    value = STDIN.noecho { STDIN.gets }.to_s.strip
+    puts
+    require_ok(value.match?(/\A[!-~]{12,512}\z/),'Missing or malformed credential')
+    value
+  end
+
+  def launch(c,action,dir)
+    workspace = c['workspace']
+    secure_path(workspace)
+    require_ok(File.owned?(workspace) && File.directory?(workspace),'Workspace changed')
+    env = {'HOME'=>Dir.home,'PATH'=>ENV.fetch('PATH'),'TERM'=>'xterm-256color'}
+    flags = {unsetenv_others:true, chdir:workspace}
+    port = c['gateway'].to_s
+    case action
+    when 'codex','login'
+      tool = 'codex'
+      args = action=='login' ? ['login'] : ['--sandbox','workspace-write','--ask-for-approval','never']
+    when 'claude'
+      tool = 'claude'
+      client_key = secret('limited gateway client key')
+      verify(c,client_key)
+      env.merge!('ANTHROPIC_BASE_URL'=>"http://127.0.0.1:#{port}",'ANTHROPIC_AUTH_TOKEN'=>client_key,
+                 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'=>'1')
+      args = ['--model','primary']
+    when 'serve'
+      tool = 'litellm'
+      TCPServer.open('127.0.0.1',c['gateway']) { |s| s.close }
+      env['LITELLM_MASTER_KEY'] = secret('gateway master key')
+      key = PROVIDERS.fetch(c['provider'])[1]
+      env[key] = secret(key) if key
+      args = ['--config',File.join(dir,'gateway.yaml'),'--host','127.0.0.1','--port',port]
+      flags.merge!(chdir:dir,out:File::NULL,err:File::NULL)
+    when 'pull'
+      require_ok(c['download'] && !c['local'].empty? && ask('Confirm large download by typing model ID')==c['local'],'Download cancelled')
+      tool = 'ollama'
+      env['OLLAMA_HOST'] = "http://127.0.0.1:#{c['ollama']}"
+      args = ['pull',c['local']]
+    end
+    require_ok(tool=='ollama' || needed(c).include?(tool),'Component not selected')
+    path = binary(c,tool)
+    require_ok(path && File.executable?(path),'Missing executable')
+    exec(env,[path,tool],*args,flags)
+  end
+end
+module Sandbox
+  def local_suite(c,key)
+    require_ok(c['provider']=='local' && c['agent']!='codex','Only a local gateway can run model tests')
+    require_ok(c['output']>=64 && c['context']>=512,'Use at least 512 context and 64 output tokens')
+    verify(c,key,true)
+    request = lambda do |body|
+      payload = {'model'=>'primary','max_tokens'=>64}.merge(body)
+      status,response = http(c['gateway'],'/v1/chat/completions',key,payload)
+      require_ok(status==200,'Local completion request failed')
+      response
+    end
+    prompt = [{'role'=>'user','content'=>'Respond with the number 7 only.'}]
+    stream = request.call('messages'=>prompt,'stream'=>true)
+    chunks = stream.lines.grep(/^data:/).map { |l| l.sub(/^data:\s*/,'').strip }
+    require_ok(chunks.pop=='[DONE]' && chunks.map { |line| JSON.parse(line).dig('choices',0,'delta','content') }.join.include?('7'),'Unexpected event stream')
+    event('stream','PASS','content and end marker')
+    msg = [{'role'=>'user','content'=>'Call fixture_value with no arguments. Return its result exactly.'}]
+    schema = {'type'=>'function','function'=>{'name'=>'fixture_value','description'=>'Returns a synthetic value','parameters'=>{'type'=>'object','properties'=>{}}}}
+    first = JSON.parse(request.call('messages'=>msg,'tools'=>[schema]))
+    assistant = first.dig('choices',0,'message')
+    calls = assistant.fetch('tool_calls')
+    require_ok(calls.size==1 && calls.first.dig('function','name')=='fixture_value' &&
+               JSON.parse(calls.first.dig('function','arguments'))=={},'No valid synthetic function call')
+    id = calls.first.fetch('id')
+    require_ok(id.is_a?(String) && !id.empty?,'Tool call missing identifier')
+    value = SecureRandom.hex(4)
+    result = {'role'=>'tool','tool_call_id'=>id,'content'=>value}
+    second = JSON.parse(request.call('messages'=>msg+[assistant,result],'tools'=>[schema]))
+    require_ok(second.dig('choices',0,'message','content').to_s.include?(value),'Tool result missing')
+    event('tool round trip','PASS','synthetic result echoed')
+    limit = JSON.parse(request.call('messages'=>prompt,'max_tokens'=>1)).dig('usage','completion_tokens')
+    require_ok(limit.is_a?(Integer) && limit.between?(0,1),'Completion token usage absent or above request')
+    event('output limit','PASS','reported at most one token')
+    event('context boundary and failover','SKIPPED','needs model-specific tokenizer and controlled outage')
+  end
+end
+module Sandbox
+  def write(path,body)
+    File.open(path,File::WRONLY|File::CREAT|File::EXCL,0600) { |io| io.write(body); io.fsync }
+  end
+
+  def private_dir(path)
+    secure_path(path)
+    require_ok(File.directory?(path) && File.owned?(path) && (File.stat(path).mode & 077).zero?,'Require owned private directory mode 0700')
+  end
+
+  def read(path)
+    require_ok(!File.symlink?(path) && File.file?(path) && File.size(path)<=65536,'Check input file')
+    File.read(path)
+  end
+
+  def active(root)
+    private_dir(root)
+    ids = JSON.parse(read(File.join(root,'current')))
+    require_ok(ids.is_a?(Array) && ids.length.between?(1,2) && ids.all? { |id| id.is_a?(String) && id.match?(/\Ag-[a-f0-9]{24}\z/) },'Invalid state pointer')
+    ids
+  end
+
+  def load_generation(root,id)
+    dir = File.join(root,id)
+    private_dir(dir)
+    c = validate(JSON.parse(read(File.join(dir,'config.json'))))
+    require_ok(c['root']==root && c['security']=='standard' && !c['account'],'Unrecognized state')
+    [c,dir]
+  end
+
+  def switch(root,ids)
+    tmp = File.join(root,"pending-#{SecureRandom.hex(12)}")
+    write(tmp,JSON.generate(ids))
+    File.rename(tmp,File.join(root,'current'))
+  end
+
+  def commit(c,old=nil)
+    root = c['root']
+    require_ok(c['security']=='standard' && !c['account'],'Unsupported policy')
+    unless old
+      Dir.mkdir(root,0700)
+      made_root = true
+    end
+    private_dir(root)
+    id = "g-#{SecureRandom.hex(12)}"
+    dir = File.join(root,id)
+    Dir.mkdir(dir,0700)
+    made_generation = true
+    write(File.join(dir,'config.json'),JSON.pretty_generate(c))
+    write(File.join(dir,'gateway.yaml'),JSON.pretty_generate(routes(c))) unless c['agent']=='codex'
+    if !old && !c['reuse']
+      Dir.mkdir(c['workspace'],0700)
+      made_workspace = true
+    end
+    require_ok(!old || active(root).first==old,'State changed')
+    switch(root,[id,old].compact)
+  rescue StandardError
+    Dir.rmdir(c['workspace']) if made_workspace && Dir.empty?(c['workspace'])
+    if made_generation
+      %w[config.json gateway.yaml].each do |name|
+        path = File.join(dir,name)
+        File.unlink(path) if File.file?(path)
+      end
+      Dir.rmdir(dir) if Dir.empty?(dir)
+    end
+    Dir.rmdir(root) if made_root && Dir.empty?(root)
+    raise
+  end
+
+  def context(c)
+    secure_path(c['workspace'])
+    Dir.chdir(c['workspace']) do
+      TEMPLATES.each do |name,text|
+        next if File.exist?(name) || File.symlink?(name)
+        write(name,text.gsub('{{project}}',c['name']))
+      end
+    end
+  end
+end
+module Sandbox
+  PROBE = <<~'CHILD'
+    require 'socket'
+    Dir.chdir('/work')
+    File.write('test','ok')
+    abort unless File.read('test')=='ok'
+    File.unlink('test')
+    abort if File.exist?('test')
+    puts 'workspace'
+    %w[/outside/canary /outside/mock /outside/unlisted link].each do |file|
+      begin
+        File.open(file,'r') {}
+        abort
+      rescue Errno::EACCES, Errno::EPERM, Errno::ENOENT
+        puts file
+      end
+    end
+    begin
+      File.open('/outside/write','wx') {}
+      abort
+    rescue Errno::EACCES, Errno::EPERM, Errno::ENOENT, Errno::EROFS
+      puts 'outside-write'
+    end
+    abort if Process.uid.zero?
+    abort unless File.read('/proc/self/status').match?(/^NoNewPrivs:\s+1$/)
+    puts 'no-new-privileges'
+    abort if File.readlink('/proc/self/ns/net')==ARGV.fetch(0)
+    abort unless Socket.getifaddrs.all? { |i| i.name=='lo' }
+    puts 'isolated-network-namespace'
+  CHILD
+
+  def security(c)
+    event('agent enforcement','UNSUPPORTED','agent shell unverified','verified containment','keep strict blocked')
+    if platform!='Linux' || !File.executable?('/usr/bin/bwrap')
+      event('namespace probe','UNSUPPORTED','requires native Linux and bubblewrap','isolated test process','use disposable Linux VM')
+      return 3
+    end
+    require_ok(Process.uid!=0,'Run unprivileged')
+    secure_path(c['workspace'])
+    Dir.mktmpdir('controls-',c['root']) do |outside|
+      Dir.mktmpdir('probe-',c['workspace']) do |work|
+        %w[canary mock unlisted].each { |n| write(File.join(outside,n),'synthetic') }
+        File.symlink('/outside/canary',File.join(work,'link'))
+        args = %w[/usr/bin/bwrap --unshare-all --die-with-parent --new-session --cap-drop ALL --clearenv --ro-bind /usr /usr --proc /proc --dev /dev]
+        %w[/lib /lib64].each { |p| args.concat(['--ro-bind',p,p]) if File.directory?(p) }
+        args.concat(['--bind',work,'/work','--ro-bind',outside,'/outside','--tmpfs','/outside','--remount-ro','/outside',
+                     '/usr/bin/ruby','--disable-gems','-e',PROBE,File.readlink('/proc/self/ns/net')])
+        output,_,status = Open3.capture3(*args)
+        require_ok(status.success? && output.lines.size==8 && Dir.children(work)==['link'] && !File.exist?(File.join(outside,'write')),'Namespace probe failed or unavailable')
+        output.lines.each { |line| event(line.strip,'PASS','synthetic namespace control matched','isolated fixture') }
+      end
+    end
+    %w[DNS direct-IP inference].each { |name| event(name,'SKIPPED','requires independent endpoint controls') }
+    3
+  end
+end
+module Sandbox
+  HELP = <<~TEXT
+    ai-dev-sandbox [install|preflight] [--config FILE] [--dry-run]
+    ai-dev-sandbox configure --config FILE [--dry-run]
+    ai-dev-sandbox COMMAND [--root DIR]
+    ai-dev-sandbox bootstrap ABS_PYTHON ABS_NEW_VENV ABS_WHEELHOUSE --confirm
+    ai-dev-sandbox vendor TOOL ABS_SOURCE SHA256 ABS_BIN_DIR --confirm
+    Commands: status doctor verify infer-local test-local security-test context serve pull
+              login codex claude repair upgrade rollback uninstall
+    uninstall requires --confirm and archives state. No workspace removal.
+    upgrade regenerates configuration only. Strict mode is unavailable.
+    --version  --help
+  TEXT
+
+  def main(argv)
+    cmd = argv.shift || 'install'
+    return puts HELP if %w[help --help -h].include?(cmd)
+    return puts VERSION if %w[version --version].include?(cmd)
+    return bootstrap(argv) if cmd=='bootstrap'
+    return vendor(argv) if cmd=='vendor'
+    opts = {}
+    until argv.empty?
+      key = argv.shift
+      require_ok(!opts.key?(key) && %w[--config --root --dry-run --confirm].include?(key),'Invalid option')
+      opts[key] = %w[--root --config].include?(key) ? argv.shift : true
+      require_ok(opts[key],'Missing argument')
+    end
+    require_ok(!opts['--dry-run'] || %w[install configure preflight].include?(cmd),'Dry run unsupported for this command')
+    if %w[install preflight configure].include?(cmd)
+      require_ok(!opts['--root'],'Set root in configuration')
+      c = opts['--config'] ? validate(JSON.parse(read(opts['--config']))) : wizard
+      root = c['root']
+      old = nil
+      if File.exist?(root)
+        old = active(root).first
+        prev,_ = load_generation(root,old)
+        require_ok(prev['workspace']==c['workspace'],'Workspace relocation unsupported')
+        require_ok(cmd!='install' || prev==c,'Use configure for changes')
+      end
+      require_ok(old || cmd!='configure','Install first')
+      preflight(c,!!old)
+      return 0 if cmd=='preflight' || opts['--dry-run'] || prev==c
+      commit(c,old)
+      event('configuration','PASS','generation activated')
+      return 0
+    end
+    require_ok(!opts['--config'],'Use --root with installed state')
+    root = File.expand_path(opts['--root'] || defaults['root'])
+    ids = active(root)
+    c,dir = load_generation(root,ids.first)
+    case cmd
+    when 'status'
+      event('configuration','PASS',c.values_at('agent','provider','security'))
+    when 'doctor'
+      preflight(c,true)
+      needed(c).each do |tool|
+        version = bounded([binary(c,tool),'--version']).to_s[/\d+\.\d+(?:\.\d+)?/]
+        event(tool+' version',version ? 'PASS' : 'WARNING',version || 'unknown')
+      end
+      unless c['agent']=='codex'
+        require_ok(JSON.parse(read(File.join(dir,'gateway.yaml')))==routes(c),'Run repair')
+      end
+    when 'security-test' then return security(c)
+    when 'test-local'
+      require_ok(c['provider']=='local' && c['agent']!='codex','Select a local gateway')
+      local_suite(c,secret('gateway client key'))
+    when 'verify','infer-local'
+      require_ok(c['agent']!='codex','Check login with the official CLI')
+      require_ok(cmd!='infer-local' || c['provider']=='local','External inference disabled')
+      verify(c,secret('gateway client key'),cmd=='infer-local')
+    when 'context' then context(c)
+    when 'serve','pull','codex','claude','login'
+      preflight(c,true)
+      if cmd=='serve'
+        require_ok(JSON.parse(read(File.join(dir,'gateway.yaml')))==routes(c),'Run repair')
+      end
+      launch(c,cmd,dir)
+    when 'repair','upgrade'
+      preflight(c,true)
+      commit(c,ids.first)
+    when 'rollback'
+      require_ok(ids.length==2,'No previous configuration')
+      prior,_ = load_generation(root,ids.last)
+      preflight(prior,true)
+      switch(root,ids.reverse)
+    when 'uninstall'
+      require_ok(opts['--confirm'],'Specify --confirm to archive state')
+      target = root+'.archive'
+      require_ok(!File.exist?(target) && !File.symlink?(target),'Archive exists')
+      File.rename(root,target)
+    else raise Blocked,'Unknown command. See --help'
+    end
+    0
+  end
+
+  def run(argv)
+    main(argv) || 0
+  rescue Blocked => e
+    event('operation','FAIL','blocked','safe completion',e.message)
+    2
+  rescue StandardError => e
+    event('operation','FAIL',e.class.name,'safe completion','Check JSON, paths, service availability and permissions')
+    1
+  end
+end
+exit Sandbox.run(ARGV) if __FILE__ == $PROGRAM_NAME

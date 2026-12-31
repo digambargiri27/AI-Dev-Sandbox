@@ -1,0 +1,151 @@
+name: Manual qualification (HOLD)
+on:
+  workflow_dispatch:
+    inputs:
+      privacy_reviewed:
+        type: boolean
+        description: Source and history privacy audit approved for this revision
+        default: false
+      enforcement:
+        type: boolean
+        description: Run separate Linux namespace controls
+        default: false
+permissions: {}
+concurrency:
+  group: ai-dev-sandbox-hosted
+  cancel-in-progress: true
+jobs:
+  source:
+    if: >-
+      vars.HOSTED_EXECUTION_APPROVED == 'true' && fromJSON(vars.HOSTED_EXECUTION_APPROVED || 'false') &&
+      inputs.privacy_reviewed && github.ref_type == 'branch' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.PRIVACY_REVIEWED_SHA == github.sha &&
+      vars.VERIFIED_CHECKOUT_SHA == '3d3c42e5aac5ba805825da76410c181273ba90b1' &&
+      contains(fromJSON(vars.VERIFIED_RUNNERS || '[]'), 'ubuntu-24.04')
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      native_ready: ${{ steps.plan.outputs.native_ready }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - name: Check case-sensitive approval and default branch before checkout
+        shell: bash
+        env:
+          APPROVAL: ${{ vars.HOSTED_EXECUTION_APPROVED }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          test "$APPROVAL" = true
+          test "$GITHUB_REF_TYPE" = branch
+          test -n "$DEFAULT_BRANCH"
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Reference tests, generated outputs and privacy scan
+        run: |
+          set -euo pipefail
+          for file in lib/*.rb scripts/*.rb tests/*.rb bin/ai-dev-sandbox; do ruby -wc "$file"; done
+          git diff --check
+          if git grep -qE '[[:blank:]]+$' -- '*.rb'; then exit 1; fi
+          ruby scripts/build.rb --check
+          ruby tests/run.rb
+          ruby scripts/site.rb
+          ruby scripts/package.rb
+          ruby scripts/scan.rb
+      - name: Python source tests
+        shell: pwsh
+        run: |
+          ./scripts/interpreter.ps1 x64
+          ./.venv/bin/python -m unittest discover -s tests -v
+          if ($LASTEXITCODE) { exit 1 }
+          ./.venv/bin/python scripts/smoke.py
+      - id: plan
+        env:
+          VERIFIED_RUNNERS: ${{ vars.VERIFIED_RUNNERS }}
+        run: .venv/bin/python scripts/plan_ci.py
+  native:
+    if: needs.source.outputs.native_ready == 'true' && vars.HOSTED_EXECUTION_APPROVED == 'true' && fromJSON(vars.HOSTED_EXECUTION_APPROVED || 'false')
+    needs: source
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.source.outputs.targets) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      TARGET: ${{ matrix.target }}
+      CPU: ${{ matrix.cpu }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require matching hosted CPU and native CPython
+        run: ./scripts/interpreter.ps1 $env:CPU
+      - name: Target source regression
+        run: '& $env:PY -m unittest discover -s tests -v'
+      - name: Recheck native platform and both approved locks before installation
+        run: '& $env:PY scripts/plan_ci.py --check-target $env:TARGET'
+      - name: Build dependencies and consistency
+        run: |
+          & $env:BOOTSTRAP_PY -I -c 'from importlib.metadata import version; import sys; sys.exit(version("pip") == "26.1.2")'
+          if ($LASTEXITCODE) { throw "Unsupported runner bootstrap pip" }
+          & $env:BOOTSTRAP_PY -I -m pip --isolated --disable-pip-version-check --python $env:PY install --only-binary=:all: --no-deps --require-hashes -r requirements-pip.lock
+          if ($LASTEXITCODE) { exit 1 }
+          & $env:PY -I scripts/check_build.py --pip-only
+          if ($LASTEXITCODE) { exit 1 }
+          & $env:PY -I -m pip --isolated install --force-reinstall --only-binary=:all: --require-hashes -r "requirements-$env:TARGET.lock"
+          if ($LASTEXITCODE) { exit 1 }
+          & $env:PY -I -m pip --isolated check
+          if ($LASTEXITCODE) { exit 1 }
+          & $env:PY -I scripts/check_build.py
+      - name: Prepare isolated audit environment from the approved target lock
+        run: |
+          if (Test-Path .audit) { throw "Expected a fresh audit environment" }
+          & $env:PY -I -m venv --without-pip .audit
+          if ($LASTEXITCODE) { exit 1 }
+          $audit = if ($IsWindows) { ".audit/Scripts/python.exe" } else { ".audit/bin/python" }
+          & $env:PY -I -m pip --isolated --python $audit install --only-binary=:all: --no-deps --require-hashes -r requirements-pip.lock
+          if ($LASTEXITCODE) { exit 1 }
+          & $audit -I scripts/check_build.py --pip-only
+          if ($LASTEXITCODE) { exit 1 }
+          & $audit -I -m pip --isolated install --force-reinstall --only-binary=:all: --require-hashes -r "requirements-audit-$env:TARGET.lock"
+          if ($LASTEXITCODE) { exit 1 }
+          & $audit -I scripts/check_build.py --pip-only
+          if ($LASTEXITCODE) { exit 1 }
+          & $audit -I -m pip --isolated check
+      - name: Native one-file build
+        run: '& $env:PY scripts/freeze.py --build-only'
+      - name: Inspect native headers and generate inventory and SHA256SUMS
+        run: '& $env:PY scripts/evidence.py $env:TARGET "$($env:RUNNER_OS.ToLower())-$($env:RUNNER_ARCH.ToLower())"'
+      - name: Audit exact build inventory
+        run: |
+          $audit = if ($IsWindows) { ".audit/Scripts/python.exe" } else { ".audit/bin/python" }
+          & $audit -m pip_audit --strict --disable-pip --no-deps -r build/native/build-requirements.txt
+      - name: Standalone flags and synthetic lifecycle
+        run: |
+          $suffix = if ($IsWindows) { ".exe" } else { "" }
+          & $env:PY scripts/smoke.py "build/native/ai-dev-sandbox-$env:TARGET$suffix" --hosted $env:TARGET
+  enforcement:
+    name: Linux namespace controls (synthetic processes only)
+    if: vars.HOSTED_EXECUTION_APPROVED == 'true' && fromJSON(vars.HOSTED_EXECUTION_APPROVED || 'false') && inputs.enforcement
+    needs: source
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: /usr/bin/ruby tests/linux.rb
+      - run: python3 -m scripts.namespace_check
