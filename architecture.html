@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Architecture and request flow | AI-Dev-Sandbox</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1120px;background:#f5f7f6;color:#183136;font:17px/1.65 system-ui}
+header{background:#123538;color:#fff;padding:1.4rem 4%;border-bottom:5px solid #58cdb3}header a{color:white}
+section{display:grid;grid-template-columns:16rem minmax(0,1fr);gap:4%;padding:4%}nav a{display:block;padding:.35em 0}
+a{color:#006456;text-underline-offset:.22em}main{min-width:0}h1{font-size:2.3rem;line-height:1.12;margin-top:0}
+h2{margin-top:1.6em;line-height:1.22}pre{overflow:auto;background:#15343c;color:#dcfff7;padding:1em;border-radius:8px}
+input{padding:.8em;width:100%;font:inherit;border:1px solid #507577;border-radius:6px}#results{background:white;overflow-wrap:anywhere}
+@media(max-width:720px){section{display:block}nav{margin-bottom:2em}nav a{display:inline-block;margin-right:.8em}h1{font-size:2rem}}
+</style><header><strong>AI-Dev-Sandbox</strong> / 0.1.0 · Preview · no published downloads</header>
+<section><nav><input type="search" placeholder="Search manual" aria-label="Search manual"><div aria-live="polite" id="results"></div><a href="index.html">Getting started</a><a href="builds.html">Native builds</a><a href="architecture.html">Architecture and request flow</a><a href="platforms.html">Installation targets</a><a href="providers.html">Providers and credentials</a><a href="security.html">Security boundaries</a><a href="operations.html">Operations and recovery</a><a href="troubleshooting.html">Troubleshooting</a><a href="faq.html">Frequently asked questions</a><a href="references.html">Upstream review queue</a><a href="contributing.html">Contributing</a></nav>
+<main><h1>Architecture and request flow</h1><p></p><h2>Deployment</h2><p></p><pre><code>trusted operator
+    |--- installer ---&gt; private state/current ---&gt; generation
+    |                       |                     config.json
+    |                       |                     gateway.yaml
+    |                       +-- foreground gateway (loopback)
+    +--- context ------&gt; project notes
+</code></pre><p></p><p>The installer validates JSON, checks prerequisites and stages immutable generation files. A rename activates the new pointer. Readers see one generation. The workspace is separate. Context templates are written only by an explicit command.</p><p></p><h2>Authentication and routing</h2><p></p><pre><code>Codex CLI ---&gt; official sign-in ---&gt; OpenAI
+Claude Code --client key--&gt; LiteLLM --loopback--&gt; Ollama
+                              |
+                              +--provider key over upstream API--&gt; cloud
+</code></pre><p></p><p>The subscription path never supplies tokens to the gateway. The launcher passes provider secrets to the gateway child only. Claude receives its own gateway credential. Tool subprocesses might inherit it. Protect the gateway from untrusted local clients.</p><p></p><h2>Experimental fallback sequence</h2><p></p><pre><code>Client         Gateway         Cloud          Ollama
+  | request -----&gt;| primary -----&gt;|              |
+  |               |&lt;---- error ---|              |
+  |               | eligible local retry -------&gt;|
+  |               |&lt;---------------------- reply |
+  |&lt;--- response -|                              |
+</code></pre><p></p><p>Eligibility is controlled by LiteLLM and the configured fallback list. A failed cloud request may already have transmitted data or incurred charges. No retries are guaranteed. Verify context size, tool-call IDs, ordering, streaming and partial output before relying on continuity.</p><p></p><h2>Recovery</h2><p></p><p>Use one writer at a time. A crash before the pointer change may leave a pending file, private generation or new empty workspace. A crash after the change may require checking filesystem durability. Inspect current and keep a private backup before recovery. See Operations.</p></main></section><script src="search.js"></script></html>
