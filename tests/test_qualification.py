@@ -154,6 +154,25 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             evidence.verify_manifest(self.file)
 
+    @unittest.skipUnless(os.name == "posix", "Bash fixture")
+    def test_checkout_shell_context(self):
+        import subprocess
+        import textwrap
+        for path in Path(".github/workflows").glob("*.yml"):
+            text = path.read_text()
+            self.assertNotIn("runner.os", text)
+            block = text.split("      - &checkout\n")[1].split("\n      - ")[0]
+            script = textwrap.dedent(block.split("        run: |\n")[1])
+            # Exercise only the selector. Replace exec and the embedded Git code.
+            selector, _ = script.split('exec "$interpreter" -I -S -B - ')
+            for system, expected in (("Linux", "python3"), ("macOS", "python3"),
+                                     ("Windows", "python"), ("unknown", ""), ("", "")):
+                result = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-ec",
+                                         selector + 'echo "$interpreter"'],
+                                        env={"RUNNER_OS": system}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0 if expected else 1)
+                self.assertEqual(result.stdout.strip(), expected)
+
     def test_workflow_policy(self):
         import re
         for path in Path(".github/workflows").glob("*.yml"):
@@ -279,10 +298,14 @@ class AnonymousGit(unittest.TestCase):
         bodies = []
         for path in Path(".github/workflows").glob("*.yml"):
             block = path.read_text().split("      - &checkout\n")[1].split("\n      - ")[0]
-            self.assertIn("runner.os == 'Windows' && 'python' || 'python3'", block)
-            self.assertIn("-I -S -B {0}", block)
+            self.assertIn("        shell: bash", block)
             self.assertIn("BOOTSTRAP: ${{ vars.VERIFIED_BOOTSTRAP_SHA }}", block)
-            bodies.append(textwrap.dedent(block.split("        run: |\n")[1]).strip())
+            script = textwrap.dedent(block.split("        run: |\n")[1]).strip()
+            self.assertNotIn("${{", script)
+            header, code = script.split("<<'CHECKOUT_PY'\n")
+            self.assertTrue(header.endswith('exec "$interpreter" -I -S -B - '))
+            self.assertTrue(code.endswith("\nCHECKOUT_PY"))
+            bodies.append(code.removesuffix("\nCHECKOUT_PY"))
         self.assertEqual(*bodies)
         code = bodies[0]
         self.assertNotIn("${{", code)

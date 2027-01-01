@@ -136,3 +136,7 @@ Offline validation passed 63 Python tests and 108 Ruby assertions. Both YAML wor
 ## Step 54D.3 • Independent review remediation
 
 Added image drift diagnostics, tool acceptance checks, the pip 26.2 security floor, separate loopback bind and connect controls and bounded process-group supervision. Passed 18 focused tests, 70 full Python tests and 108 Ruby assertions. Both workflows parsed with four identical checkout steps. The local sandbox denied the group signal with EPERM after a child exited. Signal and loopback fixtures used mocks. Live cleanup, semaphore removal, network denial and the earlier hosted checks remain open. Conditional eligibility is 1/6. Hosted authorization is 0/6. Installer HOLD. Await independent review and source integration approval.
+
+## Step 54E.5 • Workflow shell correction
+
+GitHub rejected runner.os in the checkout shell field. Both workflows now select isolated Python inside Bash. Two focused checks, 71 Python tests and 112 Ruby assertions passed. Four equivalent checkout steps parsed and passed Bash syntax checks. actionlint was unavailable. Review the diff before integration and confirm GitHub acceptance separately. Installer HOLD.
