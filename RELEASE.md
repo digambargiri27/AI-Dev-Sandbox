@@ -110,6 +110,11 @@ The source preview and documentation are public. See PROJECT_STATUS.md for initi
 - [x] Local fixtures exercised persistent Git policy, portable names, resource rejection, safe diagnostics and promotion rollback.
 - [ ] Independently review the hardened revision and confirm runner tool provenance, resource headroom, cleanup and Git configuration precedence before any separately authorized pilot. Hosted admission stays blocked.
 
+## Step 54B • Offline audit lock • HOLD
+
+- [x] Matched 28 macOS ARM64 audit pins against cached PyPI digests, downloaded wheels and installed versions. The offline resolver accepted the candidate and rejected altered hashes and incompatible targets.
+- [ ] Refresh advisories and verify the actual runner, toolchain and clean installation under separate authorization. No audit digest registered. All six native targets remain excluded.
+
 ## Next milestone • Controlled macOS ARM64 hosted qualification preparation
 
-Account-level blocking budgets and Actions restrictions are recorded in decision 016. Prepare the missing verified hosted audit lock, qualify anonymous Git checkout and confirm runner compatibility and zero-cost eligibility. Keep manual execution on HOLD until explicitly approved. All outstanding installer gates remain open.
+Account-level blocking budgets and Actions restrictions are recorded in decision 016. Review the unregistered macOS ARM64 audit lock, qualify anonymous Git checkout and confirm runner compatibility and zero-cost eligibility. Keep manual execution on HOLD until explicitly approved. All outstanding installer gates remain open.

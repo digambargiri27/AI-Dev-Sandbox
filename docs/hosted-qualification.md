@@ -44,9 +44,9 @@ README.md | 3df94d90d0df6df603a549cc779bc6cab4b21f8deef82eb6fef1f4d88b788174
 
 ## Candidate runners
 
-Target | Candidate hosted label | Functional scope | Missing verified hosted locks
+Target | Candidate hosted label | Functional scope | Outstanding hosted lock approvals
 ---|---|---|---
-macOS ARM64 | macos-15 | Unix lifecycle | Audit
+macOS ARM64 | macos-15 | Unix lifecycle | Audit candidate verified offline, registration deferred
 macOS x64 | macos-15-intel | Unix lifecycle | Build and audit
 Linux ARM64 | ubuntu-24.04-arm | Unix lifecycle | Build and audit
 Linux x64 | ubuntu-24.04 | Unix lifecycle and separate namespace job | Build and audit
@@ -57,7 +57,7 @@ All six native targets are blocked. This table describes native jobs only. Sourc
 
 ## Native lock admission
 
-For each exact target, independently verify the complete build and pip-audit dependency closures, including transitive wheel hashes, against the intended OS, CPU and Python ABI. Review the public files requirements-<target>.lock and requirements-audit-<target>.lock, add them to the publication allowlist and register each approved file's SHA-256 in scripts/plan_ci.py. The private Step 36 audit environment remains local evidence. No audit lock has been approved for hosted use. Never substitute another target's lock.
+For each exact target, independently verify the complete build and pip-audit dependency closures, including transitive wheel hashes, against the intended OS, CPU and Python ABI. Review the public files requirements-<target>.lock and requirements-audit-<target>.lock, add them to the publication allowlist and register each approved file's SHA-256 in scripts/plan_ci.py. Step 54B verified requirements-audit-macos-arm64.lock offline against the private Step 36 evidence. See [build records](builds.md) for scope. Keep AUDIT_LOCKS empty until separate runner verification and explicit Step 54D approval. Registering the digest would make this target eligible when its runner is approved. No audit lock has been approved for hosted use. Never substitute another target's lock.
 
 The planner rejects unknown runner labels and omits targets missing either approval. A registered lock that is missing, linked or changed fails validation. With no eligible rows, native_ready is false and the native job is skipped before matrix expansion. Skipped targets provide no qualification evidence. The native runner checks its platform and both locks again before dependency installation. Both environments require hash-checked wheels and dependency consistency checks before packaging. No unpinned fallback is permitted.
 

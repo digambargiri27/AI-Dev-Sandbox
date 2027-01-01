@@ -122,3 +122,7 @@ Offline regression passed 48 Python tests and 108 Ruby assertions. Both workflow
 ## Step 54A.15 • Offline hardening • HOLD
 
 On the feature branch, 51 Python tests and 108 Ruby assertions passed. Both workflow files parsed with four identical bootstrap steps. Synthetic tests exercised persistent local Git settings, portable path rejection, resource checks, sanitized errors and rollback during promotion. All six native targets remain excluded. Next review this revision for commit approval. Hosted admission remains blocked and production installer release remains on HOLD.
+
+## Step 54B • Offline macOS ARM64 audit lock • HOLD
+
+Prepared the 28-entry audit lock from the verified private record. Cached PyPI SHA-256 values, wheel metadata, installed versions and the offline resolution plan agreed. See docs/builds.md for evidence limits. No workflow, planner or existing lock changed. Next obtain independent review and commit authorization. Hosted admission remains blocked and production installer release remains on HOLD.
