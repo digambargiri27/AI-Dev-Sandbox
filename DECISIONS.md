@@ -75,3 +75,7 @@ Use a reviewed inline Python bootstrap with runner Git. Bind independent bootstr
 ## 018 • Git policy lifetime and resource checks
 
 Persist repository protections with an empty hooks directory under the final Git metadata directory. Temporary child environment isolation ends with checkout. Higher-precedence overrides remain possible. Preserve all branches and tags for privacy scans and reject growth beyond the documented review limits. Count objects after fetch without claiming a transfer cap. Require isolated Python 3.12 or newer and report failures by stage only.
+
+## 019 • Separate audit lock preparation from hosted admission
+
+Reuse the verified 28-entry audit lock unchanged for standard macOS ARM64 CPython 3.14. Keep the digest out of the planner. Registration together with the existing build lock and an approved label would permit native job selection. Runner qualification and admission require separate decisions. Historical advisory data and version inventory cannot establish current vulnerability status or installed file integrity.

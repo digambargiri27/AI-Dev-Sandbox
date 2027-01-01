@@ -54,6 +54,7 @@ lib/validation.rb
 lib/vendor.rb
 publication-files.txt
 pyproject.toml
+requirements-audit-macos-arm64.lock
 requirements-build.txt
 requirements-macos-arm64.lock
 requirements-pip.lock

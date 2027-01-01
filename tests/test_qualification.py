@@ -75,6 +75,26 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan_ci.verified_lock(self.file, digest, "pyinstaller")
 
+    def test_macos_arm64_audit_candidate(self):
+        lock = Path("requirements-audit-macos-arm64.lock")
+        digest = "00446c273a442c8b8824e9c49765f575925aaddb3dd8212a852ba71fec001edf"
+        entries = plan_ci.verified_lock(lock, digest, "pip-audit")
+        self.assertEqual(len(entries), 28)
+        self.assertEqual(entries["pip-audit"][0], "2.10.1")
+        self.assertEqual(entries["pip"], check_build.records("requirements-pip.lock")["pip"])
+        self.assertIn(lock.name, Path("publication-files.txt").read_text().splitlines())
+        self.assertNotIn("macos-arm64", plan_ci.AUDIT_LOCKS)
+        self.assertFalse(plan_ci.eligible("macos-arm64"))
+
+        bad = self.base / "bad.lock"
+        first, rest = lock.read_text().split("\n", 1)
+        bad.write_text(first.split()[0] + "\n" + rest)
+        with self.assertRaises(ValueError):
+            check_build.records(bad)
+        bad.write_text(first.split(":")[0] + ":" + "0"*64 + "\n" + rest)
+        with self.assertRaisesRegex(ValueError, "Unapproved lock contents"):
+            plan_ci.verified_lock(bad, digest, "pip-audit")
+
     def test_missing_lock_files_block_native_planning(self):
         target = "macos-arm64"
         runner = evidence.TARGETS[target]
