@@ -78,4 +78,12 @@ Persist repository protections with an empty hooks directory under the final Git
 
 ## 019 • Separate audit lock preparation from hosted admission
 
-Reuse the verified 28-entry audit lock unchanged for standard macOS ARM64 CPython 3.14. Keep the digest out of the planner. Registration together with the existing build lock and an approved label would permit native job selection. Runner qualification and admission require separate decisions. Historical advisory data and version inventory cannot establish current vulnerability status or installed file integrity.
+Reuse the verified 28-entry audit lock unchanged for standard macOS ARM64 CPython 3.14. Step 54B deferred registration until decision 020. Registration together with the existing build lock and an approved label would permit native job selection. Runner qualification and admission require separate decisions. Historical advisory data and version inventory cannot establish current vulnerability status or installed file integrity.
+
+## 020 • Conditional macOS ARM64 eligibility
+
+Step 54D supersedes decision 019's registration deferral. Pin the reviewed build, audit and pip lock digests independently. Require both the Ubuntu source label and the macOS ARM64 label to produce one native row. A planned row grants no execution permission. Require reviewed image versions and exact standard interpreter patches. Treat drift as a review event. Verify the ad hoc signature and require positive and negative synthetic controls under the same macOS policy as the test copy. A failed probe blocks execution.
+
+## 021 • Require observable pilot controls
+
+Keep exact reviewed image pins. Reject incompatible tools and bootstrap pip below the documented 26.2 fix. Require a working local TCP control before interpreting sandbox denials. Bound subprocess groups while the leader remains unreaped and block on cleanup errors. Offline mocks demonstrate control flow only.

@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import platform
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -43,10 +44,32 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def signature(path):
+    def codesign(*args):
+        result = subprocess.run(["/usr/bin/codesign", *args, str(path.resolve())],
+                                capture_output=True, timeout=20)
+        if result.returncode:
+            raise ValueError("Strict signature or metadata check failed")
+        return result.stderr
+
+    codesign("--verify", "--strict")
+    details = codesign("--display", "--verbose=4")
+    cdhash = re.search(rb"(?m)^CDHash=([0-9a-f]{40})$", details)
+    if not cdhash or b"Signature=adhoc" not in details.splitlines():
+        raise ValueError("Expected ad hoc signature metadata")
+    return {"strict": True, "kind": "adhoc", "cdhash": cdhash[1].decode()}
+
+
 def inspect(path, target):
     if target != host_target() or path.is_symlink() or architecture(path) != target:
         raise ValueError("Runner or executable mismatch")
     info = dict(filename=path.name, target=target, bytes=path.stat().st_size, sha256=digest(path))
+    if target == "macos-arm64":
+        if not 1024**2 <= info["bytes"] <= 128 * 1024**2 or not path.stat().st_mode & 0o111:
+            raise ValueError("Unexpected executable size or mode")
+        info["signature"] = signature(path)
+        if digest(path) != info["sha256"]:
+            raise ValueError("Executable changed during signature check")
     print(json.dumps(info))
     return info
 
@@ -56,6 +79,34 @@ def verify_manifest(path):
     expected = [f"{digest(path.parent/name)}  {name}" for name in names]
     if (path.parent/"SHA256SUMS").read_text(encoding="utf8").splitlines() != expected:
         raise ValueError("Checksum manifest mismatch")
+
+
+def archive_files(archive):
+    files = []
+    for name in sorted(archive.toc):
+        if (not name or name.startswith("/") or ".." in name.split("/") or
+                not re.fullmatch(r"[A-Za-z0-9_.+ /-]+", name)):
+            raise ValueError("Unsafe embedded name")
+        data = archive.extract(name)
+        component = dict(type="file", name=name, hashes=[
+            dict(alg="SHA-256", content=hashlib.sha256(data).hexdigest())])
+        if name.endswith(".pyz"):
+            modules = archive.open_embedded_archive(name)
+            component["components"] = []
+            for module in sorted(modules.toc):
+                if not re.fullmatch(r"[A-Za-z0-9_.-]+", module):
+                    raise ValueError("Unexpected module name")
+                entry = dict(type="library", name=module)
+                raw = modules.extract(module, raw=True)
+                if raw:
+                    entry["hashes"] = [dict(alg="SHA-256", content=hashlib.sha256(raw).hexdigest())]
+                component["components"].append(entry)
+        if name == "pyi_rth_inspect":
+            component["licenses"] = [{"license": {"id": "Apache-2.0"}}]
+        files.append(component)
+    if not files:
+        raise ValueError("Missing archive entries")
+    return files
 
 
 def inventory(path, info):
@@ -72,6 +123,26 @@ def inventory(path, info):
                hashes=[dict(alg="SHA-256", content=info["sha256"])])
     bom = dict(bomFormat="CycloneDX", specVersion="1.5", version=1,
                metadata=dict(component=app), components=components)
+    if info.get("target") == "macos-arm64":
+        from PyInstaller.archive.readers import CArchiveReader
+        embedded = archive_files(CArchiveReader(str(path)))
+        app["components"] = embedded
+        app["licenses"] = [{"license": {"id": "MIT"}}]
+        app["properties"] = [{"name": "review:bootloader", "value": "PyInstaller GPL-2.0-or-later WITH Bootloader-exception"}]
+        components[-1]["licenses"] = [{"license": {"id": "Python-2.0"}}]
+        licenses = {"altgraph": "MIT", "macholib": "MIT", "packaging": "Apache-2.0 OR BSD-2-Clause",
+                    "pip": "MIT", "setuptools": "MIT", "pyinstaller": "GPL-2.0-or-later",
+                    "pyinstaller-hooks-contrib": "GPL-2.0-or-later AND Apache-2.0"}
+        for component in components[:-1]:
+            key = component["name"].lower().replace("_", "-")
+            component["licenses"] = [{"expression": licenses[key]}]
+            component["properties"] = [{"name": "review:role", "value": "build environment"}]
+        bom["metadata"]["properties"] = [
+            {"name": "review:NOTICE.md:sha256", "value": digest(Path("NOTICE.md"))},
+            {"name": "review:scope", "value": "Build environment, outer archive and PYZ. File-specific terms in NOTICE.md. Native license closure pending."}]
+        if not any(item.get("components") for item in embedded):
+            raise ValueError("Missing Python module inventory")
+        print("Outer archive entries:", len(embedded), "NOTICE.md SHA-256:", digest(Path("NOTICE.md")))
     files = [path, packages_file]
     for name, data in (("sbom.json", bom), ("artifact.json", info)):
         output = path.parent/name

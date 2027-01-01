@@ -65,9 +65,11 @@ scripts/evidence.py
 scripts/freeze.py
 scripts/installer.py
 scripts/interpreter.ps1
+scripts/macos_probe.c
 scripts/namespace_check.py
 scripts/package.rb
 scripts/plan_ci.py
+scripts/preflight.py
 scripts/privacy.py
 scripts/scan.rb
 scripts/site.rb
@@ -82,5 +84,6 @@ tests/linux.rb
 tests/models.rb
 tests/run.rb
 tests/test_freeze.py
+tests/test_pilot.py
 tests/test_python.py
 tests/test_qualification.py

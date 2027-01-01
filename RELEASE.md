@@ -90,14 +90,14 @@ The source preview and documentation are public. See PROJECT_STATUS.md for initi
 
 ## Step 37G • Native build and audit gates • HOLD
 
-- [x] Removed unpinned dependency installation paths. All six native targets remain blocked until each has a verified build and audit lock pair. Only the macOS ARM64 build lock is currently approved.
+- [x] Removed unpinned dependency installation paths. Only macOS ARM64 has a registered build and audit lock pair. Five targets remain excluded.
 - [ ] Keep hosted execution disabled pending explicit user approval, runner compatibility validation, action security review and target-specific zero-cost eligibility. Public standard runner eligibility alone is insufficient. Step 54A subsequently reviewed and retired the action on this branch.
 
 ## Step 37G final validation • HOLD
 
 - [x] Both workflow policies parsed locally. Approval, branch, concurrency, immutable pin, missing lock and publication controls passed offline regression checks.
 - [x] Verified upstream checkout commit identity and matched all three static evidence digests. The executable JavaScript was outside that verification.
-- [ ] Validate runner compatibility including native Git, TLS and isolated Python, confirm runner eligibility and obtain explicit approval before hosted execution. All six native targets still lack an approved lock pair. History and identity checks remain separate.
+- [ ] Validate runner compatibility including native Git, TLS and isolated Python, confirm runner eligibility and obtain explicit approval before hosted execution. Step 54D subsequently registered the macOS ARM64 pair. History and identity checks remain separate.
 - [x] Source allowlist matched 85 Git candidates. Gitleaks reported zero findings on those files. Privacy checks passed on 97 files including the documentation preview. This excludes history, native binaries and release packages.
 
 ## Step 54A.13 • Hosted admission blocked
@@ -113,8 +113,14 @@ The source preview and documentation are public. See PROJECT_STATUS.md for initi
 ## Step 54B • Offline audit lock • HOLD
 
 - [x] Matched 28 macOS ARM64 audit pins against cached PyPI digests, downloaded wheels and installed versions. The offline resolver accepted the candidate and rejected altered hashes and incompatible targets.
-- [ ] Refresh advisories and verify the actual runner, toolchain and clean installation under separate authorization. No audit digest registered. All six native targets remain excluded.
+- [ ] Refresh advisories and verify the actual runner, toolchain and clean installation under separate authorization. Step 54D registered the digest for conditional planning only.
 
-## Next milestone • Controlled macOS ARM64 hosted qualification preparation
+## Step 54D • Offline engineering • HOLD
 
-Account-level blocking budgets and Actions restrictions are recorded in decision 016. Review the unregistered macOS ARM64 audit lock, qualify anonymous Git checkout and confirm runner compatibility and zero-cost eligibility. Keep manual execution on HOLD until explicitly approved. All outstanding installer gates remain open.
+- [x] Registered only macOS ARM64 for conditional planning. Preserve independent workflow authorization and five native exclusions.
+- [ ] Independently review source and the final integrated commit. Confirm current image availability, budget enforcement and host toolchain before approval.
+- [ ] Under separate authorization verify native signature, inventory, sandbox and semaphore controls, synthetic lifecycle and cleanup. Offline fixtures cannot certify the hosted profile. Retain all installer release gates.
+
+## Next milestone • Independent review
+
+Account-level blocking budgets and Actions restrictions are recorded in decision 016. Conditional eligibility is 1/6 and hosted authorization is 0/6. Qualify anonymous Git checkout and confirm runner compatibility and zero-cost eligibility. Keep manual execution on HOLD until explicitly approved. All outstanding installer gates remain open.

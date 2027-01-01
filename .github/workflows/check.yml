@@ -213,6 +213,9 @@ jobs:
               checkout()
           except BaseException:
               raise SystemExit("Checkout policy failed: " + stage) from None
+      - name: Verify source image before Ruby checks
+        shell: pwsh
+        run: ./scripts/interpreter.ps1 x64 -ProbeOnly
       - name: Reference tests, generated outputs and privacy scan
         run: |
           set -euo pipefail
@@ -263,7 +266,7 @@ jobs:
         run: '& $env:PY scripts/plan_ci.py --check-target $env:TARGET'
       - name: Build dependencies and consistency
         run: |
-          & $env:BOOTSTRAP_PY -I -c 'from importlib.metadata import version; import sys; sys.exit(version("pip") == "26.1.2")'
+          & $env:BOOTSTRAP_PY -I -B scripts/preflight.py arm64 host
           if ($LASTEXITCODE) { throw "Unsupported runner bootstrap pip" }
           & $env:BOOTSTRAP_PY -I -m pip --isolated --disable-pip-version-check --python $env:PY install --only-binary=:all: --no-deps --require-hashes -r requirements-pip.lock
           if ($LASTEXITCODE) { exit 1 }
@@ -280,6 +283,8 @@ jobs:
           & $env:PY -I -m venv --without-pip .audit
           if ($LASTEXITCODE) { exit 1 }
           $audit = if ($IsWindows) { ".audit/Scripts/python.exe" } else { ".audit/bin/python" }
+          & $audit -I -B scripts/preflight.py arm64 audit
+          if ($LASTEXITCODE) { exit 1 }
           & $env:PY -I -m pip --isolated --python $audit install --only-binary=:all: --no-deps --require-hashes -r requirements-pip.lock
           if ($LASTEXITCODE) { exit 1 }
           & $audit -I scripts/check_build.py --pip-only
@@ -289,6 +294,8 @@ jobs:
           & $audit -I scripts/check_build.py --pip-only
           if ($LASTEXITCODE) { exit 1 }
           & $audit -I -m pip --isolated check
+          if ($LASTEXITCODE) { exit 1 }
+          & $audit -I scripts/check_build.py --audit
       - name: Native one-file build
         run: '& $env:PY scripts/freeze.py --build-only'
       - name: Inspect native headers and generate inventory and SHA256SUMS
@@ -299,6 +306,8 @@ jobs:
           & $audit -m pip_audit --strict --disable-pip --no-deps -r build/native/build-requirements.txt
       - name: Standalone flags and synthetic lifecycle
         run: |
+          & $env:PY -I -B scripts/preflight.py arm64 runtime
+          if ($LASTEXITCODE) { exit 1 }
           $suffix = if ($IsWindows) { ".exe" } else { "" }
           & $env:PY scripts/smoke.py "build/native/ai-dev-sandbox-$env:TARGET$suffix" --hosted $env:TARGET
   enforcement:
