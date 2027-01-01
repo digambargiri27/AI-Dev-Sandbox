@@ -65,3 +65,13 @@ Use parsed YAML checks, synthetic pre-checkout guard cases and lock admission te
 ## 016 • Publication and installer qualification
 
 Track source and documentation publication separately from production installer approval. The maintainer confirmed account-level $0 budgets with usage blocking for Actions, Codespaces, Packages, AI Credit SKUs and Git LFS. Actions are restricted, external contributors require approval and default workflow token permissions are read-only. Keep manual qualification on HOLD pending target-specific checks and explicit approval.
+
+## 017 • Anonymous checkout for the public repository
+
+The January 1, 2027 GitHub latest-release snapshot still resolved to the reviewed v7.0.1 commit. Step 54A found 37 unique advisory matches across 557 locked coordinates, including two conditional Undici availability risks. The review did not establish a working exploit. Retire the action locally instead of maintaining a fork or accepting its runtime and build chain. Anonymous Git removes that dependency path without patching upstream packages. Retain the private evidence and require a new review before any rollback.
+
+Use a reviewed inline Python bootstrap with runner Git. Bind independent bootstrap approval to the exact project revision alongside privacy approval. Trust the runner, its tools and exclusive workspace access. Verify platform behavior separately and fail closed if the public origin, default branch or supported file policy changes. No remote variables or billing settings changed.
+
+## 018 • Git policy lifetime and resource checks
+
+Persist repository protections with an empty hooks directory under the final Git metadata directory. Temporary child environment isolation ends with checkout. Higher-precedence overrides remain possible. Preserve all branches and tags for privacy scans and reject growth beyond the documented review limits. Count objects after fetch without claiming a transfer cap. Require isolated Python 3.12 or newer and report failures by stage only.
