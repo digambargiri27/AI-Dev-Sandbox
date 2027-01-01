@@ -112,3 +112,13 @@ The 85 Git candidates matched the allowlist. All staged copies matched by SHA-25
 The maintainer confirmed publication of the [source preview](https://github.com/digambargiri27/AI-Dev-Sandbox) at initial commit `4529f5f31cd1da54a4aa5ee6d61fe55ed7345f60` and [live documentation](https://digambargiri27.github.io/AI-Dev-Sandbox/) at initial gh-pages commit `3aee9efb2345502a1c77695d62b0a9da9940d558`. Pages deployment succeeded, HTTPS returned HTTP 200 and all 12 published files matched local SHA-256 checksums. The maintainer reported six passing browser checks and configured the repository About website link.
 
 Prior regression evidence remains 42 Python tests and 104 Ruby assertions passed. The macOS ARM64 executable was built but runtime qualification remains incomplete. Next prepare controlled macOS ARM64 hosted qualification. Manual workflows remain on HOLD.
+
+## Step 54A.13 • Local checkout migration • HOLD
+
+All three release-discovery records matched. The January 1, 2027 snapshot identified the reviewed v7.0.1 commit. Replaced the action in both local workflows with anonymous Git and independent bootstrap revision approval. See decision 017. Offline fixture evidence covers local Git only. Next review the migration and runner requirements before considering a separately authorized pilot. No native target admitted. Hosted qualification and production installer remain on HOLD.
+
+Offline regression passed 48 Python tests and 108 Ruby assertions. Both workflow YAML documents parsed. Synthetic command construction covered Unix and Windows. Only local macOS Git ran against fixture repositories.
+
+## Step 54A.15 • Offline hardening • HOLD
+
+On the feature branch, 51 Python tests and 108 Ruby assertions passed. Both workflow files parsed with four identical bootstrap steps. Synthetic tests exercised persistent local Git settings, portable path rejection, resource checks, sanitized errors and rollback during promotion. All six native targets remain excluded. Next review this revision for commit approval. Hosted admission remains blocked and production installer release remains on HOLD.

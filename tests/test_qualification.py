@@ -139,19 +139,16 @@ class Qualification(unittest.TestCase):
         for path in Path(".github/workflows").glob("*.yml"):
             text = path.read_text()
             uses = re.findall(r"uses: (\S+)", text)
-            self.assertEqual(len(uses), {"check.yml": 3, "pages.yml": 1}[path.name])
+            self.assertFalse(uses)
             self.assertIn("github.ref_type == 'branch'", text)
             self.assertIn("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)", text)
             jobs = re.split(r"(?m)^  [a-z]+:$", text.split("jobs:\n", 1)[1])[1:]
-            self.assertEqual(len(jobs), len(uses))
+            self.assertEqual(len(jobs), {"check.yml": 3, "pages.yml": 1}[path.name])
             for job in jobs:
                 self.assertIn("vars.HOSTED_EXECUTION_APPROVED == 'true' && fromJSON(vars.HOSTED_EXECUTION_APPROVED || 'false')", job.split("steps:", 1)[0])
-                self.assertIn("persist-credentials: false", job)
-            self.assertNotIn("allow-unsafe-pr-checkout:", text)
-            for action in uses:
-                self.assertEqual(action, "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1")
-                self.assertIn("vars.VERIFIED_CHECKOUT_SHA == '"+action.split("@")[1]+"'", text)
-            self.assertEqual(len(uses), text.count("persist-credentials: false"))
+                self.assertRegex(job, r"      - [*&]checkout\n")
+            self.assertIn("vars.VERIFIED_BOOTSTRAP_SHA == github.sha", text)
+            self.assertNotIn("VERIFIED_CHECKOUT_SHA", text)
             self.assertIn("vars.PRIVACY_REVIEWED_SHA == github.sha",text)
             self.assertIn("on:\n  workflow_dispatch:\n    inputs:\n      privacy_reviewed:", text)
             self.assertRegex(text, r"privacy_reviewed:\n        type: boolean\n        description: [^\n]+\n        default: false\n")
@@ -160,7 +157,7 @@ class Qualification(unittest.TestCase):
             self.assertIn("concurrency:\n  group: ai-dev-sandbox-hosted\n  cancel-in-progress: true", text)
             self.assertIn("permissions: {}", text)
             self.assertEqual(text.count("contents: read"), len(jobs))
-            before_checkout = text.split("uses:", 1)[0]
+            before_checkout = text.split("&checkout", 1)[0]
             self.assertIn('test "$APPROVAL" = true', before_checkout)
             self.assertIn('test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"', before_checkout)
             if path.name == "check.yml":
@@ -179,6 +176,7 @@ class Qualification(unittest.TestCase):
         labels = list(evidence.TARGETS.values())
         self.assertEqual(len(labels), 6)
         with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(plan_ci.matrix(labels), [])  # HOLD applies even with all runner labels approved.
             with patch.dict(plan_ci.AUDIT_LOCKS, clear=True):
                 self.assertEqual(plan_ci.matrix(labels), [])
             with patch.dict(plan_ci.BUILD_LOCKS, clear=True):
@@ -209,3 +207,229 @@ class Qualification(unittest.TestCase):
             policy = contain.prefix(self.base,self.file)[-1]
             self.assertIn("(deny network*)",policy)
             self.assertIn("(deny file-read-data file-write*",policy)
+
+
+class AnonymousGit(unittest.TestCase):
+    """Exercise the literal workflow body with only transport and tool location substituted."""
+
+    def setUp(self):
+        import subprocess
+        import sys
+        import textwrap
+        folder = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(folder.cleanup)
+        self.base = Path(folder.name)
+        self.workspace = self.base / "AI-Dev-Sandbox"
+        self.workspace.mkdir()
+        self.origin = self.base / "origin"
+        self.origin.mkdir()
+        self.git = (r"C:\Program Files\Git\cmd\git.exe" if os.name == "nt" else
+                    "/Library/Developer/CommandLineTools/usr/bin/git" if sys.platform == "darwin"
+                    and os.environ.get("GITHUB_ACTIONS") != "true" else "/usr/bin/git")
+        self.env = dict(PATH=os.path.dirname(self.git) + os.pathsep + os.defpath,
+                        HOME=str(self.base), GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
+                        GIT_CONFIG_GLOBAL=str(self.base / "absent"), GIT_ALLOW_PROTOCOL="file",
+                        GIT_AUTHOR_NAME="Fixture", GIT_COMMITTER_NAME="Fixture",
+                        GIT_AUTHOR_EMAIL="fixture", GIT_COMMITTER_EMAIL="fixture")
+        if os.name == "nt":
+            self.env.update(SystemRoot=r"C:\Windows", USERPROFILE=str(self.base),
+                            TEMP=str(self.base), TMP=str(self.base))
+
+        def git(*args):
+            return subprocess.check_output([self.git, *args], cwd=self.origin,
+                                           env=self.env, stderr=subprocess.PIPE).decode().strip()
+        self.run_git = git
+        git("init", "--template=", "--initial-branch=main")
+        (self.origin / "file").write_text("sample\n")
+        git("add", "file")
+        git("commit", "-m", "first")
+        git("branch", "other")
+        git("tag", "v1")
+        git("commit", "--allow-empty", "-m", "second")
+        self.sha = git("rev-parse", "HEAD")
+        self.env.update(GITHUB_WORKSPACE=str(self.workspace), GITHUB_SHA=self.sha,
+                        APPROVAL="true", REVIEWED=self.sha, BOOTSTRAP=self.sha,
+                        DEFAULT_BRANCH="main", GITHUB_REF_TYPE="branch", GITHUB_REF="refs/heads/main",
+                        GITHUB_REPOSITORY="digambargiri27/AI-Dev-Sandbox")
+        bodies = []
+        for path in Path(".github/workflows").glob("*.yml"):
+            block = path.read_text().split("      - &checkout\n")[1].split("\n      - ")[0]
+            self.assertIn("runner.os == 'Windows' && 'python' || 'python3'", block)
+            self.assertIn("-I -S -B {0}", block)
+            self.assertIn("BOOTSTRAP: ${{ vars.VERIFIED_BOOTSTRAP_SHA }}", block)
+            bodies.append(textwrap.dedent(block.split("        run: |\n")[1]).strip())
+        self.assertEqual(*bodies)
+        code = bodies[0]
+        self.assertNotIn("${{", code)
+        self.assertIn('GIT_ALLOW_PROTOCOL="https"', code)
+        self.assertIn('http.sslVerify=true', code)
+        self.assertIn('http.followRedirects=false', code)
+        self.assertIn('GIT = r"C:\\Program Files\\Git\\cmd\\git.exe" if WINDOWS else "/usr/bin/git"', code)
+        self.code = code.replace('"https://github.com/digambargiri27/AI-Dev-Sandbox.git"',
+                                 repr(self.origin.as_uri())).replace('GIT_ALLOW_PROTOCOL="https"',
+                                                                    'GIT_ALLOW_PROTOCOL="file"')
+        self.code = self.code.replace("def require(ok):", f"GIT = {self.git!r}\ndef require(ok):")
+
+        if self.git.startswith("/Library/"):
+            # The local test transport needs the same CLT Git for the fixture server.
+            # The system git launcher cannot select Xcode in the offline sandbox.
+            wrapper = self.base / "git"
+            with os.fdopen(os.open(wrapper, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700), "w") as out:
+                out.write(f'#!/bin/sh\nexec {self.git} "$@"\n')
+            self.code = self.code.replace('PATH="/usr/bin:/bin"', f'PATH={str(self.base)!r} + ":/usr/bin:/bin"')
+            for cmd in ("fetch", "ls-remote"):
+                self.code = self.code.replace(f'git("{cmd}",', f'git("{cmd}", "--upload-pack={self.git} upload-pack",')
+
+    def attempt(self, success=False, existing=None, stage=None, **changes):
+        import subprocess
+        import sys
+        result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", self.code],
+                                cwd=self.workspace, env=dict(self.env, **changes),
+                                capture_output=True, timeout=40)
+        if success:
+            self.assertEqual(result.returncode, 0, result.stderr[-300:])
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertRegex(result.stderr, rb"^Checkout policy failed: [a-z-]+\r?\n\Z")
+            if stage:
+                self.assertEqual(result.stderr.strip(), b"Checkout policy failed: " + stage.encode())
+            self.assertEqual(list(self.workspace.iterdir()), existing or [])
+
+    def test_checkout_history_and_isolation(self):
+        import subprocess
+        config = self.base / "poison"
+        config.write_text("[broken\n")
+        self.code = self.code.replace("        def git(*args):", """
+        require(not set(env).intersection(["SSH_AUTH_SOCK", "GITHUB_TOKEN", "GIT_CONFIG_COUNT"]))
+        require("core.hooksPath=" + empty.as_posix() in command)
+        require("credential.helper=" in command and "http.extraHeader=" in command)
+        def git(*args):""")
+        self.attempt(True, GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_COUNT="1",
+                     SSH_AUTH_SOCK="synthetic", GITHUB_TOKEN="synthetic")
+        def git(*args):
+            return subprocess.check_output([self.git, *args], cwd=self.workspace, env=self.env).strip()
+        self.assertEqual(git("rev-parse", "HEAD").decode(), self.sha)
+        self.assertEqual(git("rev-list", "--count", "HEAD"), b"2")
+        self.assertEqual(git("rev-parse", "refs/tags/v1"), git("rev-parse", "HEAD^"))
+        self.assertEqual(git("rev-parse", "refs/remotes/origin/other"), git("rev-parse", "HEAD^"))
+        self.assertEqual(git("remote"), b"")
+
+        hooks = self.workspace / ".git" / "disabled-hooks"
+        self.assertEqual(list(hooks.iterdir()), [])
+        self.assertEqual(git("config", "--path", "core.hooksPath").decode(), hooks.as_posix())
+        for key, value in {"http.extraHeader": "", "credential.helper": "", "http.sslVerify": "true",
+                           "http.followRedirects": "false", "protocol.allow": "never",
+                           "protocol.https.allow": "always", "core.fsmonitor": "false",
+                           "submodule.recurse": "false", "fetch.recurseSubmodules": "false",
+                           "fetch.fsckObjects": "true", "core.autocrlf": "false", "gc.auto": "0"}.items():
+            self.assertEqual(git("config", "--local", "--get", key).decode(), value)
+        self.assertEqual(git("-c", "gc.auto=1", "config", "gc.auto"), b"1")
+
+    def test_component_policy(self):
+        # Exercise the reviewed local validator, including names Git itself refuses to stage.
+        import re
+        scope = {"re": re}
+        snippet = self.code[self.code.index("def require(ok):"):self.code.index("def checkout():")]
+        exec(compile(snippet, "<portable>", "exec"), scope)
+        portable = scope["portable"]
+        paths = {}
+        for good in (".gitattributes", ".github/workflows/check.yml", "src/module.py", "src/data"):
+            portable(good, paths)
+        for bad in ("", ".", "a/./b", "../x", "a/../b", "a//b", "a/.gitmodules",
+                    ".GitModules/x", "a/.gitattributes", ".gitattributes/x", ".GITATTRIBUTES",
+                    ".Git/config", "git~1/config", "GITMOD~1", "gitatt~1/x", "LPT1.txt/x",
+                    "aux/x", "com9.test", "con.", "foo ", "a:b", "a\\b", "SRC/x", "src/Data"):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                portable(bad, paths)
+
+    def test_promotion_rollback(self):
+        original = self.code
+        for point in ("child.rename(target)", "moved.append(target)"):
+            with self.subTest(point=point):
+                self.code = original.replace(point, point + "\n                if len(moved) == " +
+                    ("1" if point.startswith("child") else "2") +
+                    ": raise KeyboardInterrupt('synthetic-private-detail')")
+                self.attempt(stage="promotion")
+        marker = self.workspace / "existing"
+        marker.write_bytes(b"preserved")
+        self.attempt(existing=[marker], stage="workspace")
+        self.assertEqual(marker.read_bytes(), b"preserved")
+
+    def test_limits_and_diagnostics(self):
+        original = self.code
+        for old, new, stage in [
+            ("(3, 12)", "(99, 0)", "runtime"),
+            ("<= 256 and", "<= 1 and", "ref-budget"),
+            ("<= 20000", "<= 1", "object-budget"),
+            ("<= 64 * MiB", "<= 1", "tree"),
+            ("time.monotonic() + 300", "time.monotonic() - 1", "git-init"),
+            ('git("init",', 'git("init", "--invalid-synthetic-detail",', "git-init")]:
+            with self.subTest(stage=stage):
+                self.code = original.replace(old, new)
+                self.attempt(stage=stage)
+
+    def test_platform_commands(self):
+        import subprocess
+        import sys
+        # Stop before invocation and inspect the actual constructed argv and environment.
+        for windows, expected in [(True, r"C:\Program Files\Git\cmd\git.exe"),
+                                  (False, "/usr/bin/git")]:
+            body = self.code.replace('WINDOWS = os.name == "nt"', f'WINDOWS = {windows}')
+            body = body.replace(f"GIT = {self.git!r}\n", "")
+            body = body.replace('GIT_ALLOW_PROTOCOL="file"', 'GIT_ALLOW_PROTOCOL="https"')
+            body = body.split("        def git(*args):")[0]
+            body += '        import json\n        print(json.dumps([command, env]))\ncheckout()'
+            output = subprocess.check_output([sys.executable, "-I", "-S", "-B", "-c", body],
+                                             cwd=self.workspace, env=self.env)
+            command, env = json.loads(output)
+            self.assertEqual(command[0], expected)
+            self.assertEqual("SystemRoot" in env, windows)
+            self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertIn("submodule.recurse=false", command)
+            self.assertNotIn("GITHUB_SHA", env)
+
+    def test_identity_and_movement(self):
+        for change in (dict(GITHUB_REF="refs/heads/other"), dict(GITHUB_REF_TYPE="tag"),
+                       dict(APPROVAL="True"), dict(BOOTSTRAP=""), dict(REVIEWED="0"*40)):
+            self.attempt(**change)
+        for value in ("bad", "a"*40):
+            self.attempt(GITHUB_SHA=value, REVIEWED=value, BOOTSTRAP=value)
+        self.run_git("commit", "--allow-empty", "-m", "moved")
+        self.attempt()
+
+    def test_late_movement(self):
+        # Simulate a tip change between the atomic fetch and the final advertisement.
+        self.code = self.code.replace("require(head ==", 'head[-1] = b"changed"\n        require(head ==')
+        self.attempt()
+
+    def test_workspace(self):
+        self.attempt(GITHUB_WORKSPACE=str(self.base))
+        if os.name != "nt":
+            alias = self.base / "alias"
+            alias.symlink_to(self.workspace, target_is_directory=True)
+            self.attempt(GITHUB_WORKSPACE=str(alias))
+        marker = self.workspace / "existing"
+        marker.touch()
+        self.attempt(existing=[marker])
+        self.assertEqual(list(self.workspace.iterdir()), [marker])
+
+    def test_invalid_trees_and_cleanup(self):
+        for name, value in ((".gitattributes", "* filter=unsafe\n"),
+                            ("pointer", "version https://git-lfs.github.com/spec/v1\n"),
+                            ("aux.txt", "unsafe")):
+            (self.origin / "sample").write_text(value)
+            blob = self.run_git("hash-object", "-w", "sample")
+            self.reject_entry("100644", blob, name)
+        self.reject_entry("120000", blob, "link")
+        self.reject_entry("160000", self.sha, "module")
+
+    def reject_entry(self, mode, blob, name):
+        git = self.run_git
+        git("update-index", "--add", "--cacheinfo", mode, blob, name)
+        git("commit", "-m", "unsafe tree")
+        current = git("rev-parse", "HEAD")
+        self.attempt(GITHUB_SHA=current, REVIEWED=current, BOOTSTRAP=current)
+        git("reset", "--mixed", self.sha)

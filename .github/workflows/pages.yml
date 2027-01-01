@@ -17,7 +17,7 @@ jobs:
       inputs.privacy_reviewed && github.ref_type == 'branch' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       vars.PRIVACY_REVIEWED_SHA == github.sha &&
-      vars.VERIFIED_CHECKOUT_SHA == '3d3c42e5aac5ba805825da76410c181273ba90b1' &&
+      vars.VERIFIED_BOOTSTRAP_SHA == github.sha &&
       contains(fromJSON(vars.VERIFIED_RUNNERS || '[]'), 'ubuntu-24.04')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -34,9 +34,177 @@ jobs:
           test "$GITHUB_REF_TYPE" = branch
           test -n "$DEFAULT_BRANCH"
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
+      - &checkout
+        name: Verify anonymous Git checkout
+        shell: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -S -B {0}
+        env:
+          APPROVAL: ${{ vars.HOSTED_EXECUTION_APPROVED }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REVIEWED: ${{ vars.PRIVACY_REVIEWED_SHA }}
+          BOOTSTRAP: ${{ vars.VERIFIED_BOOTSTRAP_SHA }}
+        run: |
+          import os, re, shutil, subprocess, sys, tempfile, time
+          from pathlib import Path
+
+          URL = "https://github.com/digambargiri27/AI-Dev-Sandbox.git"
+          WINDOWS = os.name == "nt"
+          GIT = r"C:\Program Files\Git\cmd\git.exe" if WINDOWS else "/usr/bin/git"
+
+          stage = "runtime"
+          MiB = 1024 * 1024
+
+          def require(ok):
+              if not ok:
+                  raise ValueError
+
+          def portable(path, paths):
+              prefix = ""
+              for part in path.split("/"):
+                  require(part not in ("", ".", "..") and not part.endswith("."))
+                  # ASCII allowlist excludes ADS, separators, HFS aliases and DOS short names.
+                  require(re.fullmatch(r"[A-Za-z0-9_.-]{1,255}", part))
+                  folded = part.lower()
+                  require(folded not in (".git", ".gitmodules"))
+                  require(folded != ".gitattributes" or path == ".gitattributes")
+                  require(not re.fullmatch(r"con|prn|aux|nul|com[0-9]|lpt[0-9]", folded.split(".")[0]))
+                  prefix += "/" + part
+                  require(paths.setdefault(prefix.lower(), prefix) == prefix)
+
+          def checkout():
+              global stage
+              require(sys.version_info >= (3, 12) and sys.flags.isolated and sys.flags.no_site)
+              deadline = time.monotonic() + 300
+              stage = "approval"
+              e = os.environ
+              sha = e["GITHUB_SHA"]
+              ref = "refs/heads/" + e["DEFAULT_BRANCH"]
+              require(e["GITHUB_REPOSITORY"] == "digambargiri27/AI-Dev-Sandbox")
+              require(e["APPROVAL"] == "true" and e["GITHUB_REF_TYPE"] == "branch")
+              require(ref == e["GITHUB_REF"] == "refs/heads/main")
+              require(re.fullmatch("[0-9a-f]{40}", sha) and sha == e["REVIEWED"] == e["BOOTSTRAP"])
+              stage = "workspace"
+              root = Path(e["GITHUB_WORKSPACE"])
+              require(root.is_absolute() and root == Path.cwd() == root.resolve(strict=True))
+              require(root.name == "AI-Dev-Sandbox" and not any(root.iterdir()))
+              require(Path(sys.executable).is_absolute() and not Path(sys.executable).resolve().is_relative_to(root))
+              for parent in (root, *root.parents):
+                  require(not parent.is_symlink() and not parent.is_junction())
+
+              with tempfile.TemporaryDirectory(dir=root) as tmp:
+                  home = Path(tmp)
+                  repo = home / "repo"
+                  repo.mkdir()
+                  empty = home / "empty"
+                  empty.mkdir()
+                  env = dict(HOME=tmp, USERPROFILE=tmp, XDG_CONFIG_HOME=tmp, TMPDIR=tmp,
+                             TEMP=tmp, TMP=tmp, PATH="/usr/bin:/bin", GIT_CONFIG_NOSYSTEM="1",
+                             GIT_CONFIG_GLOBAL=str(home / "absent"), GIT_ATTR_NOSYSTEM="1",
+                             GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="https",
+                             GIT_LFS_SKIP_SMUDGE="1", GIT_NO_REPLACE_OBJECTS="1")
+                  if WINDOWS:
+                      env.update(SystemRoot=r"C:\Windows", PATH=r"C:\Program Files\Git\cmd;C:\Windows\System32")
+                  opts = ["core.hooksPath=" + empty.as_posix(), "credential.helper=", "http.extraHeader=",
+                          "http.sslVerify=true", "http.followRedirects=false", "submodule.recurse=false",
+                          "fetch.fsckObjects=true", "core.autocrlf=false", "gc.auto=0"]
+                  opts.extend(["fetch.recurseSubmodules=false", "core.fsmonitor=false",
+                               "protocol.allow=never", "protocol.https.allow=always"])
+                  command = [GIT] + [arg for setting in opts for arg in ("-c", setting)]
+
+                  def git(*args):
+                      global stage
+                      previous = stage
+                      stage = "git-" + args[0]  # Only literal subcommands, never their arguments.
+                      remaining = deadline - time.monotonic()
+                      require(remaining > 0)
+                      with tempfile.TemporaryFile(dir=tmp) as output:
+                          result = subprocess.run([*command, *args], cwd=repo, env=env,
+                                                  timeout=min(180, remaining), stdin=subprocess.DEVNULL,
+                                                  stdout=output, stderr=subprocess.DEVNULL)
+                          require(result.returncode == 0)
+                          output.seek(0)
+                          data = output.read(2 * MiB + 1)
+                          require(len(data) <= 2 * MiB)
+                      stage = previous
+                      return data
+
+                  stage = "ref-budget"
+                  require(shutil.disk_usage(root).free >= 512 * MiB)
+                  git("init", "--template=" + str(empty), "--initial-branch=unborn")
+                  refs = git("ls-remote", "--refs", "--heads", "--tags", URL).splitlines()
+                  require(0 < len(refs) <= 256 and (sha + "\t" + ref).encode() in refs)
+                  stage = "fetch-verification"
+                  git("fetch", "--atomic", "--no-recurse-submodules", "--no-tags", URL,
+                      "refs/heads/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*")
+                  fetched = git("for-each-ref", "--format=%(objectname)%09%(refname)").splitlines()
+                  expected = [line.replace(b"\trefs/heads/", b"\trefs/remotes/origin/", 1) for line in refs]
+                  require(sorted(fetched) == sorted(expected))
+                  require(git("rev-parse", "--is-shallow-repository") == b"false\n")
+                  require(git("rev-parse", "refs/remotes/origin/main").strip() == sha.encode())
+                  require(git("cat-file", "-t", sha) == b"commit\n")
+                  stage = "object-budget"
+                  require(shutil.disk_usage(root).free >= 256 * MiB)
+                  sizes = git("cat-file", "--batch-all-objects", "--batch-check=%(objectsize)").splitlines()
+                  require(0 < len(sizes) <= 20000 and max(map(int, sizes)) <= 8 * MiB)
+                  require(sum(map(int, sizes)) <= 128 * MiB)
+                  git("fsck", "--full", "--strict")
+
+                  # Approve portable regular files before writing any worktree paths.
+                  stage = "tree"
+                  paths = {}
+                  total = 0
+                  rows = git("ls-tree", "-rlz", sha).split(b"\0")
+                  require(rows.pop() == b"" and 0 < len(rows) <= 2000)
+                  for row in rows:
+                      meta, name = row.split(b"\t", 1)
+                      require(meta.split()[0] in (b"100644", b"100755"))
+                      total += int(meta.split()[3])
+                      require(total <= 64 * MiB)
+                      path = name.decode("ascii")
+                      portable(path, paths)
+                      if path == ".gitattributes":
+                          require(git("cat-file", "blob", meta.split()[2].decode()) == b"* text=auto eol=lf\n")
+
+                  stage = "worktree"
+                  git("checkout", "--detach", sha)
+                  require(git("rev-parse", "HEAD").strip() == sha.encode())
+                  require(not git("status", "--porcelain"))
+                  for file in repo.rglob("*"):
+                      require(not file.is_symlink() and not file.is_junction())
+                      if file.is_file() and ".git" not in file.relative_to(repo).parts:
+                          with file.open("rb") as stream:
+                              require(not stream.read(128).startswith(
+                                      (b"version https://git-lfs.github.com/spec/", b"version https://hawser.github.com/spec/")))
+                  stage = "local-policy"
+                  (repo / ".git" / "disabled-hooks").mkdir()
+                  # -c still protects the staging repo. Store the final path for later Git calls.
+                  permanent = (root / ".git" / "disabled-hooks").as_posix()
+                  for setting in opts:
+                      key, value = setting.split("=", 1)
+                      git("config", "--local", key, permanent if key == "core.hooksPath" else value)
+                  stage = "remote-tip"
+                  # Check the remote default and tip again after materialization.
+                  head = git("ls-remote", "--symref", URL, "HEAD", ref).splitlines()
+                  require(head == [("ref: " + ref + "\tHEAD").encode(), (sha + "\tHEAD").encode(),
+                                   (sha + "\t" + ref).encode()])
+                  stage = "promotion"
+                  require(list(root.iterdir()) == [home])
+                  moved = []
+                  try:
+                      for child in list(repo.iterdir()):
+                          target = root / child.name
+                          require(not target.exists() and not target.is_symlink() and not target.is_junction())
+                          moved.append(target)
+                          child.rename(target)
+                  except BaseException:
+                      for target in reversed(moved):
+                          original = repo / target.name
+                          if not original.exists():
+                              target.rename(original)
+                      raise
+
+          try:
+              checkout()
+          except BaseException:
+              raise SystemExit("Checkout policy failed: " + stage) from None
       - run: ruby scripts/site.rb
       - run: ruby scripts/scan.rb

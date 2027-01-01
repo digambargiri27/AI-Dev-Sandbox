@@ -107,11 +107,11 @@ end
 
 # Parse the actual policies. Only the fixed, reviewed guard below runs locally.
 require 'yaml'
-checkout = '3d3c42e5aac5ba805825da76410c181273ba90b1'
+bootstrap = nil
 approval = "vars.HOSTED_EXECUTION_APPROVED == 'true' && fromJSON(vars.HOSTED_EXECUTION_APPROVED || 'false')"
 entry = [approval, 'inputs.privacy_reviewed', "github.ref_type == 'branch'",
          "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
-         'vars.PRIVACY_REVIEWED_SHA == github.sha', "vars.VERIFIED_CHECKOUT_SHA == '#{checkout}'",
+         'vars.PRIVACY_REVIEWED_SHA == github.sha', 'vars.VERIFIED_BOOTSTRAP_SHA == github.sha',
          "contains(fromJSON(vars.VERIFIED_RUNNERS || '[]'), 'ubuntu-24.04')"].join(' && ')
 guard = <<~'BASH'
   test "$APPROVAL" = true
@@ -122,7 +122,7 @@ BASH
 expected_jobs = {'check.yml'=>%w[source native enforcement], 'pages.yml'=>%w[preview]}
 check(Dir['.github/workflows/*.{yml,yaml}'].map { |p| File.basename(p) }.sort == expected_jobs.keys.sort)
 expected_jobs.each do |filename, names|
-  workflow = YAML.safe_load(File.read(".github/workflows/#{filename}"))
+  workflow = YAML.safe_load(File.read(".github/workflows/#{filename}"), aliases: true)
   # YAML 1.1 parsers may read the unquoted on key as true.
   triggers = workflow['on'] || workflow.fetch(true)
   check(triggers.keys == ['workflow_dispatch'])
@@ -136,8 +136,14 @@ expected_jobs.each do |filename, names|
     check(job['permissions'] == {'contents'=>'read'} && !job.key?('environment'))
     steps = job.fetch('steps')
     actions = steps.select { |step| step.key?('uses') }
-    check(actions.size == 1 && actions.first['uses'] == "actions/checkout@#{checkout}")
-    check(actions.first.fetch('with')['persist-credentials'] == false)
+    check(actions.empty?)
+    step = steps.fetch(%w[source preview].include?(name) ? 1 : 0)
+    bootstrap ||= step
+    check(step == bootstrap && step['name']=='Verify anonymous Git checkout')
+    check(step.fetch('env') == {'APPROVAL'=>'${{ vars.HOSTED_EXECUTION_APPROVED }}',
+                                'DEFAULT_BRANCH'=>'${{ github.event.repository.default_branch }}',
+                                'REVIEWED'=>'${{ vars.PRIVACY_REVIEWED_SHA }}',
+                                'BOOTSTRAP'=>'${{ vars.VERIFIED_BOOTSTRAP_SHA }}'})
     commands = steps.map { |step| step['run'] }.compact.join("\n")
     check(!commands.match?(/\b(?:git\s+push|gh\s+(?:release|api)|twine\s+upload|npm\s+publish|gh-pages|deploy-pages)\b/i))
     case name
