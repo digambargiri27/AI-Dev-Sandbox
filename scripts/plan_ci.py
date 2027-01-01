@@ -17,7 +17,10 @@ TARGETS = evidence.TARGETS
 BUILD_LOCKS = {
     "macos-arm64": "2e685aa43f93a3e6a4819d2ca7fb9a75cd7ad8c76731395826f34f169ff5f09d",
 }
-AUDIT_LOCKS = {}
+AUDIT_LOCKS = {
+    "macos-arm64": "00446c273a442c8b8824e9c49765f575925aaddb3dd8212a852ba71fec001edf",
+}
+PIP_LOCK = "954be98193e1759c8f63bfc30394bbbefec94c8cc96b2671023f8074a512df52"
 
 
 def verified_lock(path, digest, package):
@@ -38,16 +41,18 @@ def eligible(target):
         return False
     build = verified_lock(Path(f"requirements-{target}.lock"), BUILD_LOCKS[target], "pyinstaller")
     audit = verified_lock(Path(f"requirements-audit-{target}.lock"), AUDIT_LOCKS[target], "pip-audit")
-    bootstrap = check_build.records("requirements-pip.lock")
-    if (set(bootstrap) != {"pip"} or build.get("pip") != bootstrap["pip"]
-            or ("pip" in audit and audit["pip"] != bootstrap["pip"])):
+    bootstrap = verified_lock(Path("requirements-pip.lock"), PIP_LOCK, "pip")
+    if (len(build) != 7 or len(audit) != 28 or set(bootstrap) != {"pip"} or build.get("pip") != bootstrap["pip"]
+            or audit.get("pip") != bootstrap["pip"]):
         raise ValueError("Inconsistent bootstrap pip")
     return True
 
 
 def matrix(labels):
-    if not isinstance(labels, list) or not labels or not set(labels) <= set(TARGETS.values()):
+    if not isinstance(labels, list) or not all(isinstance(x, str) for x in labels) or not set(labels) <= set(TARGETS.values()):
         raise ValueError("Expected a nonempty list of reviewed hosted labels")
+    if TARGETS["linux-x64"] not in labels:
+        return []
     rows = []
     for target, runner in TARGETS.items():
         if runner not in labels:

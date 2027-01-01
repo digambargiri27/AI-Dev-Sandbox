@@ -33,7 +33,13 @@ def environment(base):
     return env
 
 
-def smoke(binary=None, restricted=False, phase="all"):
+def invoke(command, cwd, env, answers):
+    result = contain.bounded(command, cwd=cwd, env=env, timeout=30, stdin=answers.encode())
+    return subprocess.CompletedProcess(command, result.returncode,
+                                       result.stdout.decode(), result.stderr.decode())
+
+
+def smoke(binary=None, restricted=False, phase="all", approved=None):
     with tempfile.TemporaryDirectory(prefix="fixture-", dir=Path.cwd()) as tmp:
         base = Path(tmp)
         env = environment(base)
@@ -41,7 +47,12 @@ def smoke(binary=None, restricted=False, phase="all"):
             copied = base/binary.name
             shutil.copy2(binary, copied)
             check(evidence.digest(copied) == evidence.digest(binary), "Copy mismatch")
-            command = (contain.prefix(base, copied) if restricted else []) + [str(copied)]
+            policy = contain.prefix(base, copied) if restricted else []
+            if restricted and sys.platform == "darwin":
+                check(approved and approved["target"] == "macos-arm64", "Unapproved native target")
+                contain.mac_controls(base, copied, env, policy)
+                check(evidence.inspect(copied, "macos-arm64") == approved, "Unverified smoke copy")
+            command = policy + [str(copied)]
             cwd = base
         else:
             command = [sys.executable, "-B", "-m", "ai_dev_sandbox"]
@@ -49,8 +60,12 @@ def smoke(binary=None, restricted=False, phase="all"):
 
         def run(*args, expected=0, answers=""):
             check(args and args[0], "Explicit command required")
-            result = subprocess.run(command + list(args), cwd=cwd, env=env, input=answers,
-                                    capture_output=True, text=True, timeout=30)
+            if restricted:
+                check(approved and evidence.digest(copied) == approved["sha256"], "Smoke copy changed")
+            result = invoke(command + list(args), cwd, env, answers)
+            if restricted:
+                check(evidence.digest(copied) == approved["sha256"], "Smoke copy changed")
+                check(not any((base/"tmp").iterdir()), "Extraction residue")
             check(result.returncode == expected, f"{args[0]} returned {result.returncode}")
             if args[0] in ("--help", "--version"):
                 check(not result.stderr, "Startup diagnostic")
@@ -132,7 +147,7 @@ if __name__ == "__main__":
             recorded = json.loads((args.binary.parent/"artifact.json").read_text())
             check(info == recorded, "Artifact changed before smoke")
     for phase in ("help", "version", "functional"):
-        smoke(args.binary, bool(args.hosted), phase)
+        smoke(args.binary, bool(args.hosted), phase, info if args.hosted else None)
         print(phase, "passed")
     if args.binary:
         check(evidence.digest(args.binary) == info["sha256"], "Artifact changed during smoke")

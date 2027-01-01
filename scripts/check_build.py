@@ -6,6 +6,26 @@ import platform
 import re
 
 
+def normalized(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def installed_inventory(packages):
+    result = {}
+    for name, version in packages:
+        key = normalized(name)
+        if not key or key in result:
+            raise ValueError("Missing or duplicate distribution name")
+        result[key] = version
+    return result
+
+
+def verify_audit(installed, expected):
+    if len(expected) != 28 or installed != {k: v[0] for k, v in expected.items()}:
+        raise ValueError("Audit inventory mismatch")
+    print("Verified exact 28-package audit inventory")
+
+
 def records(filename):
     pattern = r"([a-zA-Z0-9-]+)==([0-9]+(?:\.[0-9]+)*)"
     if Path(filename).suffix == ".lock":
@@ -17,7 +37,7 @@ def records(filename):
         match = re.fullmatch(pattern, line)
         if not match:
             raise ValueError("Invalid requirement or missing SHA-256")
-        name = match[1].lower()
+        name = normalized(match[1])
         if name in result:
             raise ValueError("Duplicate dependency")
         result[name] = match.groups()[1:]
@@ -53,9 +73,19 @@ def verify(installed, pip_only=False, exact=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pip-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pip-only", action="store_true")
+    mode.add_argument("--audit", action="store_true")
     args = parser.parse_args()
-    packages = [(d.name.lower(), d.version) for d in distributions()]
-    if len(dict(packages)) != len(packages):
-        raise SystemExit("Duplicate installed distribution")
-    verify(dict(packages), args.pip_only, platform.system() == "Darwin" and platform.machine() == "arm64")
+    installed = installed_inventory((d.name, d.version) for d in distributions())
+    if args.audit:
+        # Isolated script execution excludes the script directory from sys.path.
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import plan_ci
+        target = "macos-arm64"
+        if plan_ci.evidence.host_target() != target or not plan_ci.eligible(target):
+            raise SystemExit("Unsupported audit host")
+        verify_audit(installed, records(f"requirements-audit-{target}.lock"))
+    else:
+        verify(installed, args.pip_only, platform.system() == "Darwin" and platform.machine() == "arm64")

@@ -126,3 +126,13 @@ On the feature branch, 51 Python tests and 108 Ruby assertions passed. Both work
 ## Step 54B • Offline macOS ARM64 audit lock • HOLD
 
 Prepared the 28-entry audit lock from the verified private record. Cached PyPI SHA-256 values, wheel metadata, installed versions and the offline resolution plan agreed. See docs/builds.md for evidence limits. No workflow, planner or existing lock changed. Next obtain independent review and commit authorization. Hosted admission remains blocked and production installer release remains on HOLD.
+
+## Step 54D • Offline pilot engineering • HOLD
+
+Only macOS ARM64 is conditionally eligible when both reviewed labels are offered. No hosted execution authorized. The feature branch adds exact interpreter and inventory gates, strict ad hoc signature checks, archive evidence and sandbox probes. Offline fixtures cannot demonstrate hosted tool availability, native compilation or runtime enforcement. Next review the source and obtain commit authorization. The production installer remains on HOLD.
+
+Offline validation passed 63 Python tests and 108 Ruby assertions. Both YAML workflows parsed with four equivalent checkout steps. The local Clang syntax check could not run with the available SDK and launcher. PowerShell, actual macOS probe compilation, signing and sandbox behavior still require independent verification.
+
+## Step 54D.3 • Independent review remediation
+
+Added image drift diagnostics, tool acceptance checks, the pip 26.2 security floor, separate loopback bind and connect controls and bounded process-group supervision. Passed 18 focused tests, 70 full Python tests and 108 Ruby assertions. Both workflows parsed with four identical checkout steps. The local sandbox denied the group signal with EPERM after a child exited. Signal and loopback fixtures used mocks. Live cleanup, semaphore removal, network denial and the earlier hosted checks remain open. Conditional eligibility is 1/6. Hosted authorization is 0/6. Installer HOLD. Await independent review and source integration approval.

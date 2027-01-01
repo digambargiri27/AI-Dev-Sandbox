@@ -83,8 +83,8 @@ class Qualification(unittest.TestCase):
         self.assertEqual(entries["pip-audit"][0], "2.10.1")
         self.assertEqual(entries["pip"], check_build.records("requirements-pip.lock")["pip"])
         self.assertIn(lock.name, Path("publication-files.txt").read_text().splitlines())
-        self.assertNotIn("macos-arm64", plan_ci.AUDIT_LOCKS)
-        self.assertFalse(plan_ci.eligible("macos-arm64"))
+        self.assertEqual(plan_ci.AUDIT_LOCKS, {"macos-arm64": digest})
+        self.assertTrue(plan_ci.eligible("macos-arm64"))
 
         bad = self.base / "bad.lock"
         first, rest = lock.read_text().split("\n", 1)
@@ -100,14 +100,14 @@ class Qualification(unittest.TestCase):
         runner = evidence.TARGETS[target]
         with contextlib.chdir(self.base), patch.dict(plan_ci.AUDIT_LOCKS, {target: "0"*64}):
             with self.assertRaisesRegex(ValueError, "Missing or linked lock: requirements-macos-arm64"):
-                plan_ci.matrix([runner])
+                plan_ci.matrix(["ubuntu-24.04", runner])
             original = Path(__file__).resolve().parents[1]/"requirements-macos-arm64.lock"
             Path(original.name).write_bytes(original.read_bytes())
             with self.assertRaisesRegex(ValueError, "Missing or linked lock: requirements-audit-macos-arm64"):
-                plan_ci.matrix([runner])
+                plan_ci.matrix(["ubuntu-24.04", runner])
 
     def test_no_native_targets_without_approved_pairs(self):
-        with contextlib.redirect_stdout(io.StringIO()):
+        with patch.dict(plan_ci.AUDIT_LOCKS, clear=True), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(plan_ci.matrix(list(evidence.TARGETS.values())), [])
 
     def test_pip_bootstrap(self):
@@ -196,7 +196,12 @@ class Qualification(unittest.TestCase):
         labels = list(evidence.TARGETS.values())
         self.assertEqual(len(labels), 6)
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(plan_ci.matrix(labels), [])  # HOLD applies even with all runner labels approved.
+            expected = [dict(target="macos-arm64", runner="macos-15", cpu="arm64")]
+            for approved in ([], ["ubuntu-24.04"], ["macos-15"]):
+                self.assertEqual(plan_ci.matrix(approved), [])
+            self.assertEqual(plan_ci.matrix(["ubuntu-24.04", "macos-15"]), expected)
+            self.assertEqual(plan_ci.matrix(labels), expected)
+            self.assertEqual([t for t in evidence.TARGETS if plan_ci.eligible(t)], ["macos-arm64"])
             with patch.dict(plan_ci.AUDIT_LOCKS, clear=True):
                 self.assertEqual(plan_ci.matrix(labels), [])
             with patch.dict(plan_ci.BUILD_LOCKS, clear=True):
@@ -204,7 +209,7 @@ class Qualification(unittest.TestCase):
             with patch.object(plan_ci, "eligible", side_effect=lambda target: target == "linux-x64"):
                 self.assertEqual(plan_ci.matrix(labels), [
                     dict(target="linux-x64", runner="ubuntu-24.04", cpu="x64")])
-        for labels in ([], ["self-hosted"], "ubuntu-24.04"):
+        for labels in ([None], ["self-hosted"], "ubuntu-24.04"):
             with self.assertRaises(ValueError):
                 plan_ci.matrix(labels)
 
@@ -413,7 +418,8 @@ class AnonymousGit(unittest.TestCase):
 
     def test_identity_and_movement(self):
         for change in (dict(GITHUB_REF="refs/heads/other"), dict(GITHUB_REF_TYPE="tag"),
-                       dict(APPROVAL="True"), dict(BOOTSTRAP=""), dict(REVIEWED="0"*40)):
+                       dict(APPROVAL="True"), dict(APPROVAL=""), dict(BOOTSTRAP=""),
+                       dict(BOOTSTRAP="0"*40), dict(REVIEWED="0"*40)):
             self.attempt(**change)
         for value in ("bad", "a"*40):
             self.attempt(GITHUB_SHA=value, REVIEWED=value, BOOTSTRAP=value)
