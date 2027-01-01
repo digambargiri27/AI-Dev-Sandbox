@@ -76,17 +76,25 @@ class Pilot(unittest.TestCase):
         with contextlib.chdir(work):
             for cpu, suffix in [("x64", "3.14.10/x64"), ("arm64", "3.14.11/arm64")]:
                 tool = cache / "Python" / suffix / "bin/python3"
+                cache.mkdir(exist_ok=True)
                 tool.parent.mkdir(parents=True)
-                with self.assertRaises(FileNotFoundError):
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(ValueError):
                     preflight.select(cache, cpu)
+                self.assertIn("expected interpreter missing", err.getvalue())
                 tool.touch(mode=0o700)
                 self.assertEqual(preflight.select(cache, cpu), tool)
                 tool.unlink()
                 outside = work / cpu
                 outside.touch(mode=0o700)
                 tool.symlink_to(outside)
-                with self.assertRaises(ValueError):
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(ValueError):
                     preflight.select(cache, cpu)
+                self.assertIn("interpreter cache boundary", err.getvalue())
+                tool.unlink()
+                tool.symlink_to(work / "dangling")
+                with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(ValueError):
+                    preflight.select(cache, cpu)
+                self.assertIn("interpreter link unresolved", err.getvalue())
 
     def test_preflight_budget_and_image(self):
         with patch.dict(os.environ, {"ImageVersion": "unreviewed"}), self.assertRaises(ValueError):

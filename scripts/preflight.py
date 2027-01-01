@@ -61,14 +61,29 @@ def check_tools(cpu, report):
 
 
 def select(cache, cpu):
-    require(cache.is_absolute(), "absolute tool cache")
-    root = cache.resolve(strict=True)
-    require(root != Path(root.anchor) and not root.is_relative_to(Path.cwd()), "tool cache root")
-    candidate = root / "Python" / HOSTS[cpu][2] / cpu / "bin/python3"
-    target = candidate.resolve(strict=True)
-    require(target.is_relative_to(root) and target.is_file() and os.access(target, os.X_OK)
-            and not re.search(r"[\r\n]", str(candidate)), "cached interpreter boundary")
-    return candidate
+    """Select the exact reviewed cache entry and emit bounded rejection stages."""
+    label = "tool cache root"
+    try:
+        require(cache.is_absolute(), label)
+        label = "tool cache root unavailable"
+        root = cache.resolve(strict=True)
+        require(root.is_dir(), label)
+        label = "tool cache boundary"
+        require(root != Path(root.anchor) and not root.is_relative_to(Path.cwd()), label)
+        candidate = root / "Python" / HOSTS[cpu][2] / cpu / "bin/python3"
+        label = "expected interpreter missing"
+        require(candidate.exists() or candidate.is_symlink(), label)
+        label = "interpreter link unresolved"
+        target = candidate.resolve(strict=True)
+        label = "interpreter cache boundary"
+        require(target.is_relative_to(root), label)
+        label = "interpreter file or execute mode"
+        require(target.is_file() and os.access(target, os.X_OK), label)
+        require(not re.search(r"[\r\n]", str(candidate)), label)
+        return candidate
+    except Exception:
+        print(json.dumps({"interpreterSelection": label}), file=sys.stderr)
+        raise ValueError(label) from None
 
 
 def validate(cpu, implementation, version, system, machine, bits, abi, free_threaded):
