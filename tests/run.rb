@@ -135,6 +135,9 @@ expected_jobs.each do |filename, names|
   jobs.each do |name, job|
     check(job['permissions'] == {'contents'=>'read'} && !job.key?('environment'))
     steps = job.fetch('steps')
+    # Static shells only, including inherited job defaults and YAML aliases.
+    shells = [workflow.dig('defaults', 'run', 'shell'), job.dig('defaults', 'run', 'shell')]
+    check((shells + steps.map { |s| s['shell'] }).compact.all? { |s| %w[bash pwsh].include?(s) })
     actions = steps.select { |step| step.key?('uses') }
     check(actions.empty?)
     step = steps.fetch(%w[source preview].include?(name) ? 1 : 0)

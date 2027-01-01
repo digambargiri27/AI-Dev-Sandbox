@@ -36,13 +36,19 @@ jobs:
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
       - &checkout
         name: Verify anonymous Git checkout
-        shell: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -S -B {0}
+        shell: bash
         env:
           APPROVAL: ${{ vars.HOSTED_EXECUTION_APPROVED }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           REVIEWED: ${{ vars.PRIVACY_REVIEWED_SHA }}
           BOOTSTRAP: ${{ vars.VERIFIED_BOOTSTRAP_SHA }}
         run: |
+          case "$RUNNER_OS" in
+            Linux|macOS) interpreter=python3 ;;
+            Windows) interpreter=python ;;
+            *) exit 1 ;;
+          esac
+          exec "$interpreter" -I -S -B - <<'CHECKOUT_PY'
           import os, re, shutil, subprocess, sys, tempfile, time
           from pathlib import Path
 
@@ -206,5 +212,6 @@ jobs:
               checkout()
           except BaseException:
               raise SystemExit("Checkout policy failed: " + stage) from None
+          CHECKOUT_PY
       - run: ruby scripts/site.rb
       - run: ruby scripts/scan.rb
