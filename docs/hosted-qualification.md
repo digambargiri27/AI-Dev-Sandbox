@@ -53,7 +53,7 @@ Linux x64 | ubuntu-24.04 | Unix lifecycle and separate namespace job | Build and
 Windows ARM64 | windows-11-arm | Startup and rejection | Build and audit
 Windows x64 | windows-2025 | Startup and rejection | Build and audit
 
-Only macOS ARM64 is conditionally eligible. Hosting remains blocked for every job. This table describes native jobs only. Source, preview and optional Linux enforcement jobs retain their independent approval gates. No hosted run has been authorized.
+Only macOS ARM64 is conditionally eligible. Hosting remains blocked for every job. This table describes native jobs only. Source, preview and optional Linux enforcement jobs retain their independent approval gates. Any further dispatch requires separate authorization.
 
 ## Native lock admission
 
@@ -103,4 +103,12 @@ Local regression coverage parses both YAML documents and checks the job conditio
 
 The operator verified the upstream commit identity and signature. The three matching SHA-256 records cover the manifest, package metadata and README. They do not establish the safety of dist/index.js or its bundled dependencies. Step 54A subsequently assessed the bundle. Its partial assurance result precludes restoring the action without renewed review.
 
-These are offline policy checks. GitHub expression evaluation, cancellation behavior, runtime compatibility and actual billing controls remain untested. No workflow execution or activation was authorized.
+Step 37G covered offline policy checks only. Cancellation behavior, native runtime compatibility and current billing controls still need verification.
+
+## macOS interpreter metadata diagnostics • Step 54E
+
+The maintainer reported that run 7 passed Ubuntu source qualification and anonymous checkout. On macOS, the resolved candidate fell outside the cache. The diagnostic applies only to Darwin ARM64, the arm64 target, image version 20261215.0602.1 and the configured Python 3.14.11 entry.
+
+For the reviewed macOS ARM64 image, an interpreter cache-boundary failure triggers a metadata-only diagnostic for the expected Python 3.14.11 cache and framework layout. Inspection uses fixed labels, bounded sequential ancestor checks, file types, numeric ownership and permission bits. Unexpected symbolic links or component types stop further inspection. Raw paths and unexpected link destinations are not emitted. ACL evidence is unavailable; no ACL subprocess is executed. Inspection is not race-free and does not establish executable identity or filesystem safety. The original cache-boundary rejection remains nonzero, and framework interpreter execution is not authorized.
+
+After selection resolves the candidate and detects an escape, the diagnostic inspects the canonical cache root from the filesystem anchor, with a maximum of 15 components below the anchor. Only an exact cache bin link to the reviewed framework bin directory permits inspection of its ancestors and Python alias. Only the exact relative alias python3.14 permits inspection of the final entry. A final symlink stops inspection. Missing metadata yields an unavailable status. The report goes to stderr and selection returns no interpreter path, even if diagnostics fail.

@@ -1,10 +1,13 @@
 """Offline contracts for the gated pilot. No Apple tools or sandbox launched."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
@@ -95,6 +98,164 @@ class Pilot(unittest.TestCase):
                 with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(ValueError):
                     preflight.select(cache, cpu)
                 self.assertIn("interpreter link unresolved", err.getvalue())
+
+    def _framework_walk(self, stop=None, mode=None, destination=None):
+        root = Path("/synthetic/cache")
+        candidate = root / "Python/3.14.11/arm64/bin/python3"
+        folder = Path("/Library/Frameworks/Python.framework/Versions/3.14/bin")
+        alias = folder / "python3"
+        final = folder / "python3.14"
+        links = {candidate.parent: str(folder), alias: "python3.14"}
+        paths = [*reversed(candidate.parents), *reversed(folder.parents[:-1]), folder, alias, final]
+        cutoff = len(paths) if stop is None else paths.index(stop) + 1
+
+        def metadata(path):
+            kind = stat.S_IFLNK if path in links else stat.S_IFDIR
+            if path == final:
+                kind = stat.S_IFREG
+            if path == stop and destination is None:
+                if mode is None:
+                    raise FileNotFoundError("private")
+                kind = mode
+            return Mock(st_uid=501, st_gid=20, st_mode=kind | 0o755)
+
+        def readlink(path):
+            return destination if path == stop else links[path]
+
+        out = io.StringIO()
+        with (
+            patch.object(Path, "lstat", autospec=True, side_effect=metadata) as inspect,
+            patch("os.readlink", side_effect=readlink) as read,
+            patch.object(Path, "resolve", side_effect=AssertionError),
+            patch("subprocess.Popen", side_effect=AssertionError), contextlib.redirect_stderr(out),
+        ):
+            preflight.framework_metadata(candidate, root)
+        visited = paths[:cutoff]
+        self.assertEqual(inspect.call_args_list, [call(path) for path in visited])
+        self.assertEqual(read.call_args_list, [call(path) for path in visited if path in links
+                                               and (path != stop or destination is not None)])
+        self.assertNotRegex(out.getvalue(), r"/|synthetic|private|::")
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["acl"], "unavailable")
+        self.assertEqual(len(report["interpreterMetadata"]), cutoff)
+        return report["interpreterMetadata"]
+
+    def test_framework_metadata_expected_chain_and_failure(self):
+        rows = self._framework_walk()
+        self.assertTrue(all(row["expected"] for row in rows))
+        self.assertEqual([r["label"] for r in rows if r.get("linkMatches")], ["cache-bin", "python3-alias"])
+        self.assertEqual(rows[-1], dict(label="python3.14", type="file", expected=True,
+                                        uid=501, gid=20, mode="0o755"))
+        missing = self._framework_walk(Path("/Library/Frameworks/Python.framework/Versions"))
+        self.assertEqual(missing[-1], {"label": "versions", "status": "unavailable"})
+
+    def test_framework_metadata_redacts_and_stops_on_wrong_link(self):
+        cache_bin = Path("/synthetic/cache/Python/3.14.11/arm64/bin")
+        alias = Path("/Library/Frameworks/Python.framework/Versions/3.14/bin/python3")
+        for path, target in ((cache_bin, "/private/::warning::"), (cache_bin, "../bin"),
+                             (alias, "python3"), (alias, "python3.13")):
+            with self.subTest(path=path, target=target):
+                self.assertFalse(self._framework_walk(path, destination=target)[-1]["linkMatches"])
+
+    def test_framework_metadata_stops_at_cache_ancestor_symlink(self):
+        row = self._framework_walk(Path("/synthetic"), stat.S_IFLNK)[-1]
+        self.assertEqual(row["label"], "cache-ancestor-1")
+        self.assertFalse(row["expected"])
+
+    def test_framework_metadata_stops_at_wrong_directory_type(self):
+        for path in ("/synthetic/cache", "/Library/Frameworks"):
+            row = self._framework_walk(Path(path), stat.S_IFREG)[-1]
+            self.assertEqual(row["type"], "file")
+            self.assertFalse(row["expected"])
+
+    def test_framework_unexpected_framework_links(self):
+        for path in ("/Library/Frameworks", "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3.14"):
+            row = self._framework_walk(Path(path), stat.S_IFLNK)[-1]
+            self.assertEqual(row["type"], "link")
+            self.assertFalse(row["expected"])
+
+    def test_framework_invalid_roots_and_candidate(self):
+        suffix = "Python/3.14.11/arm64/bin/python3"
+        with patch.object(Path, "lstat") as inspect:
+            for root in (Path("/"), Path("relative"), Path("/a/../b"), Path("/" + "a/" * 16)):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    preflight.framework_metadata(root / suffix, root)
+                self.assertEqual(json.loads(err.getvalue())["interpreterMetadata"][0]["status"], "unavailable")
+            with self.assertRaisesRegex(ValueError, "candidate mismatch"):
+                preflight.framework_metadata(Path("/cache/other"), Path("/cache"))
+            inspect.assert_not_called()
+
+    def _selection_external_link(self, cpu="arm64"):
+        cache = self.base / cpu
+        work = self.base / (cpu + "-work")
+        work.mkdir()
+        candidate = cache / "Python" / preflight.HOSTS[cpu][2] / cpu / "bin/python3"
+        candidate.parent.mkdir(parents=True)
+        dest = work / "python"
+        dest.write_text("synthetic")
+        candidate.symlink_to(dest)
+        return cache, candidate, work
+
+    def test_framework_environment_gate(self):
+        image = preflight.HOSTS["arm64"][3]
+        for cpu in ("arm64", "x64"):
+            cache, _, work = self._selection_external_link(cpu)
+            for system, machine, version in (("linux", "arm64", image), ("darwin", "x86_64", image),
+                                             ("darwin", "arm64", "wrong"), ("darwin", "arm64", image)):
+                with (
+                    self.subTest(cpu=cpu, system=system, machine=machine, image=version),
+                    patch.object(preflight, "framework_metadata") as diag,
+                    patch.object(preflight.sys, "platform", system),
+                    patch.object(preflight.platform, "machine", return_value=machine),
+                    patch.dict(os.environ, ImageVersion=version), contextlib.chdir(work),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    with self.assertRaisesRegex(ValueError, "interpreter cache boundary"):
+                        preflight.select(cache, cpu)
+                    self.assertEqual(diag.call_count, int(cpu == "arm64" and system == "darwin"
+                                                          and machine == "arm64" and version == image))
+
+    def test_framework_diagnostic_failure_keeps_selection_rejected(self):
+        cache, candidate, work = self._selection_external_link()
+        with (
+            patch.object(preflight.sys, "platform", "darwin"),
+            patch.object(preflight.platform, "machine", return_value="arm64"),
+            patch.dict(os.environ, ImageVersion=preflight.HOSTS["arm64"][3]),
+            patch.object(preflight, "framework_metadata", side_effect=RuntimeError("private")) as diag,
+            contextlib.chdir(work), contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            with self.assertRaisesRegex(ValueError, "interpreter cache boundary"):
+                preflight.select(cache, "arm64")
+        diag.assert_called_once_with(candidate, cache)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(list(map(json.loads, err.getvalue().splitlines())), [
+            {"interpreterMetadata": "unavailable", "acl": "unavailable"},
+            {"interpreterSelection": "interpreter cache boundary"}])
+
+    def test_selection_cli_rejects_external_candidate(self):
+        cache, _, work = self._selection_external_link("x64")
+        result = subprocess.run(
+            [sys.executable, "-ISB", preflight.__file__, "x64", "select"], cwd=work,
+            env={"RUNNER_TOOL_CACHE": str(cache), "ImageVersion": preflight.HOSTS["x64"][3]},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.splitlines(), [
+            '{"interpreterSelection": "interpreter cache boundary"}',
+            "Preflight failed (select, ValueError)"])
+
+    def test_selection_rejects_line_breaks(self):
+        work = self.base / "work"
+        work.mkdir()
+        for char in ("\r", "\n"):
+            cache = self.base / ("cache" + char)
+            cache.mkdir()
+            with (
+                contextlib.chdir(work), contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaisesRegex(ValueError, "interpreter path format"),
+            ):
+                preflight.select(cache, "arm64")
 
     def test_preflight_budget_and_image(self):
         with patch.dict(os.environ, {"ImageVersion": "unreviewed"}), self.assertRaises(ValueError):
