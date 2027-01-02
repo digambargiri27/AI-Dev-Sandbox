@@ -60,10 +60,68 @@ def check_tools(cpu, report):
                 and tuple(map(int, git["version"].split("."))) >= (2, 29))), "checkout Git")
 
 
+def framework_metadata(candidate, root):
+    """Inspect only the reviewed cache/framework chain using fixed labels."""
+    import stat
+    framework = Path("/Library/Frameworks/Python.framework/Versions/3.14")
+    expected_candidate = root / "Python/3.14.11/arm64/bin/python3"
+    if candidate != expected_candidate:
+        raise ValueError("candidate mismatch")
+    # The root supplied by select is canonical. Bound inspection even for invalid input.
+    parts = root.parts
+    if (root.anchor != "/" or not 2 <= len(parts) <= 16 or ".." in parts
+            or re.search(r"[\x00\r\n]", str(root))):
+        print(json.dumps({"interpreterMetadata": [{"label": "cache-ancestors", "status": "unavailable"}],
+                          "acl": "unavailable"}), file=sys.stderr)
+        return
+
+    current = Path("/")
+    plan = [("filesystem-root", current, "dir", None)]
+    for index, part in enumerate(parts[1:], 1):
+        current /= part
+        plan.append((f"cache-ancestor-{index}", current, "dir", None))
+    # Only the two exact link strings permit inspection of the next fixed path.
+    plan.extend([
+        ("cache-python", root / "Python", "dir", None),
+        ("cache-version", root / "Python/3.14.11", "dir", None),
+        ("cache-architecture", candidate.parent.parent, "dir", None),
+        ("cache-bin", candidate.parent, "link", str(framework / "bin")),
+        ("library", Path("/Library"), "dir", None),
+        ("frameworks", Path("/Library/Frameworks"), "dir", None),
+        ("python-framework", framework.parent.parent, "dir", None),
+        ("versions", framework.parent, "dir", None),
+        ("framework-314", framework, "dir", None),
+        ("framework-bin", framework / "bin", "dir", None),
+        ("python3-alias", framework / "bin/python3", "link", "python3.14"),
+        ("python3.14", framework / "bin/python3.14", "file", None),
+    ])
+    rows = []
+    for label, path, expected_type, expected_link in plan:
+        try:
+            st = path.lstat()
+            kind = ("link" if stat.S_ISLNK(st.st_mode) else
+                    "dir" if stat.S_ISDIR(st.st_mode) else
+                    "file" if stat.S_ISREG(st.st_mode) else "other")
+            row = {"label": label, "type": kind, "uid": st.st_uid, "gid": st.st_gid,
+                   "mode": oct(stat.S_IMODE(st.st_mode)),
+                   "expected": kind == expected_type}
+            if kind == expected_type and expected_link is not None:
+                row["linkMatches"] = os.readlink(path) == expected_link
+            rows.append(row)
+            if not row["expected"] or not row.get("linkMatches", True):
+                break
+        except OSError:
+            rows.append({"label": label, "status": "unavailable"})
+            break
+    print(json.dumps({"interpreterMetadata": rows, "acl": "unavailable"}, sort_keys=True),
+          file=sys.stderr)
+
+
 def select(cache, cpu):
-    """Select the exact reviewed cache entry and emit bounded rejection stages."""
+    """Select exact tool-cache entry; diagnose framework escape without authorizing it."""
     label = "tool cache root"
     try:
+        require(cpu in HOSTS, label)
         require(cache.is_absolute(), label)
         label = "tool cache root unavailable"
         root = cache.resolve(strict=True)
@@ -71,15 +129,25 @@ def select(cache, cpu):
         label = "tool cache boundary"
         require(root != Path(root.anchor) and not root.is_relative_to(Path.cwd()), label)
         candidate = root / "Python" / HOSTS[cpu][2] / cpu / "bin/python3"
+        label = "interpreter path format"
+        require(not re.search(r"[\r\n]", str(candidate)), label)
         label = "expected interpreter missing"
         require(candidate.exists() or candidate.is_symlink(), label)
         label = "interpreter link unresolved"
         target = candidate.resolve(strict=True)
         label = "interpreter cache boundary"
-        require(target.is_relative_to(root), label)
+        if not target.is_relative_to(root):
+            if (cpu == "arm64" and HOSTS[cpu][2] == "3.14.11"
+                    and sys.platform == "darwin" and platform.machine() == "arm64"
+                    and os.environ.get("ImageVersion") == HOSTS[cpu][3]):
+                try:
+                    framework_metadata(candidate, root)
+                except Exception:
+                    print(json.dumps({"interpreterMetadata": "unavailable", "acl": "unavailable"}),
+                          file=sys.stderr)
+            raise ValueError(label)
         label = "interpreter file or execute mode"
         require(target.is_file() and os.access(target, os.X_OK), label)
-        require(not re.search(r"[\r\n]", str(candidate)), label)
         return candidate
     except Exception:
         print(json.dumps({"interpreterSelection": label}), file=sys.stderr)
